@@ -28,6 +28,9 @@ func newDirJoinStore(dir string) (*dirJoinStore, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("join state dir: %w", err)
 	}
+	if err := secureDir(dir); err != nil {
+		return nil, fmt.Errorf("join state dir: protect it: %w", err)
+	}
 	return &dirJoinStore{dir: dir}, nil
 }
 

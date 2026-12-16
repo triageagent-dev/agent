@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -130,4 +131,32 @@ func (p *Pusher) runAppSource(ctx context.Context) {
 		case <-time.After(appSourceRetry):
 		}
 	}
+}
+
+// MultiAppSource joins several sources into one: a Windows host has its
+// services and its hardware. A source that fails is started again on its
+// own. Two sources must not use one name.
+func MultiAppSource(sources ...AppSource) AppSource { return multiAppSource(sources) }
+
+type multiAppSource []AppSource
+
+// Watch implements AppSource. It returns when ctx ends.
+func (m multiAppSource) Watch(ctx context.Context, emit func(AppEvent)) error {
+	var wg sync.WaitGroup
+	for _, src := range m {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				_ = src.Watch(ctx, emit)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(appSourceRetry):
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return nil
 }

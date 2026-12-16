@@ -137,6 +137,37 @@ test: ## Run unit tests
 bin/triage-agent: $(wildcard cmd/triage-agent/*.go) ## Build the controller binary
 	go build -ldflags "$(LDFLAGS)" -o bin/triage-agent ./cmd/triage-agent
 
+# The Windows spot with its installer (docs/windows.md), one zip per
+# architecture in dist/. Staged under bin/, so dist/ holds only files a
+# release uploads.
+WINDOWS_ARCHES ?= amd64 arm64
+
+.PHONY: windows-kit
+windows-kit: ## Build the Windows spot and zip it with its installer into dist/
+	@set -e; mkdir -p dist; for arch in $(WINDOWS_ARCHES); do \
+	  stage=bin/windows/$$arch; rm -rf $$stage; mkdir -p $$stage; \
+	  CGO_ENABLED=0 GOOS=windows GOARCH=$$arch go build -ldflags "$(LDFLAGS)" -o $$stage/triage-spot.exe ./cmd/triage-agent; \
+	  cp packaging/windows/*.ps1 packaging/windows/sample-failing.json $$stage/; \
+	  cp docs/windows.md $$stage/README.md; \
+	  rm -f dist/triage-spot-windows-$$arch.zip; \
+	  (cd $$stage && zip -q ../../../dist/triage-spot-windows-$$arch.zip *); \
+	  echo "dist/triage-spot-windows-$$arch.zip"; \
+	done
+
+MACOS_ARCHES ?= arm64 amd64
+
+.PHONY: macos-kit
+macos-kit: ## Build the macOS spot and zip it with its installer into dist/
+	@set -e; mkdir -p dist; for arch in $(MACOS_ARCHES); do \
+	  stage=bin/macos/$$arch; rm -rf $$stage; mkdir -p $$stage; \
+	  CGO_ENABLED=0 GOOS=darwin GOARCH=$$arch go build -ldflags "$(LDFLAGS)" -o $$stage/triage-spot ./cmd/triage-agent; \
+	  cp packaging/macos/*.sh packaging/windows/sample-failing.json $$stage/; \
+	  cp docs/macos.md $$stage/README.md; \
+	  rm -f dist/triage-spot-macos-$$arch.zip; \
+	  (cd $$stage && zip -q ../../../dist/triage-spot-macos-$$arch.zip *); \
+	  echo "dist/triage-spot-macos-$$arch.zip"; \
+	done
+
 # Run against the configured Kubernetes cluster in ~/.kube/config
 .PHONY: runbg
 runbg: bin/triage-agent ## Run controller in background, logs to triage-agent.log

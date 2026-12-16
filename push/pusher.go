@@ -255,6 +255,10 @@ type Pusher struct {
 	// (remote_tenants.go).
 	remoteSeen sync.Map
 
+	// live is true while a connection has replayed its state and drains the
+	// queues; epoch numbers those connections (hostevent.go).
+	live  atomic.Bool
+	epoch atomic.Uint64
 	// eventCaps holds the daily event caps the core sent (event_caps.go).
 	eventCaps eventCaps
 

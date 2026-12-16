@@ -115,3 +115,49 @@ func TestPusher_ClusterHelloHasNoHostCapability(t *testing.T) {
 		t.Errorf("cluster hello capabilities = %v, must not contain host", hub.frames[0].Hello.Capabilities)
 	}
 }
+
+// A host warning is refused without a connection and reaches the core as a
+// k8s_event on the host's namespace once there is one.
+func TestSendHostEvent(t *testing.T) {
+	hub, srv := newFakeHub(t)
+	p := newTestHostPusher(wsURL(srv))
+	warning := HostEvent{Kind: "Disk", Name: "disk0", Reason: "DiskUnhealthy", Message: "m"}
+	if p.SendHostEvent(warning) {
+		t.Fatal("a warning was taken before any connection")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.Start(ctx) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for !p.SendHostEvent(warning) {
+		if time.Now().After(deadline) {
+			t.Fatal("never connected")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	waitForStampedKind(t, hub, KindK8sEvent, "", 3*time.Second)
+	if n, up := p.HostLink(); n != 1 || !up {
+		t.Errorf("HostLink = %d %v, want the first connection", n, up)
+	}
+
+	hub.mu.Lock()
+	for _, f := range hub.frames {
+		if f.Kind != KindK8sEvent {
+			continue
+		}
+		e := f.K8sEvent.Event
+		if e.Type != "Warning" || e.Reason != "DiskUnhealthy" || e.Namespace != "host" ||
+			e.InvolvedObject.Name != "disk0" || e.LastTimestamp.IsZero() {
+			t.Errorf("event = %+v", e)
+		}
+	}
+	hub.mu.Unlock()
+
+	cancel()
+	<-done
+	if p.SendHostEvent(warning) {
+		t.Error("a warning was taken after the connection ended")
+	}
+}

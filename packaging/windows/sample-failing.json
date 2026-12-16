@@ -1,0 +1,21 @@
+{
+  "disks": [
+    {"id": "0", "model": "SIMULATED SSD", "media": "SSD", "bus": "NVMe", "health": "Warning",
+     "wear": 91, "temperature": 74, "readErrors": 12, "writeErrors": 0, "powerOnHours": 21000}
+  ],
+  "volumes": [{"id": "C:", "size": 512000000000, "free": 21000000000}],
+  "batteries": [{"designCapacity": 57000, "fullCapacity": 33000, "cycleCount": 812}],
+  "thermal": [{"zone": "SIMULATED", "celsius": 61}],
+  "events": [
+    {"provider": "disk", "id": 153, "data": []},
+    {"provider": "disk", "id": 153, "data": []},
+    {"provider": "disk", "id": 7, "data": []},
+    {"provider": "Microsoft-Windows-Kernel-Power", "id": 41, "data": []},
+    {"provider": "Microsoft-Windows-Kernel-Power", "id": 41, "data": []},
+    {"provider": "Microsoft-Windows-WER-SystemErrorReporting", "id": 1001, "data": ["0x0000007a (0x1, 0x2)"]},
+    {"provider": "Application Error", "id": 1000, "data": ["editor.exe"]},
+    {"provider": "Application Error", "id": 1000, "data": ["editor.exe"]},
+    {"provider": "Application Hang", "id": 1002, "data": ["editor.exe"]}
+  ],
+  "errors": []
+}

@@ -290,7 +290,12 @@ func (w *connWorker) runOnce(ctx context.Context) (connected bool, err error) {
 		}
 	}
 
+	// From here a queued frame stays queued for this connection: the queues
+	// were drained above, before the replay.
+	p.epoch.Add(1)
+	p.live.Store(true)
 	err = w.writeLoop(connCtx, conn, mux)
+	p.live.Store(false)
 	cancel()
 	wg.Wait()
 	return connected, err

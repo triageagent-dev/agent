@@ -101,12 +101,79 @@ jobs:
           TESTS=$(grep -l '^//go:build obi' cmd/triage-agent/*_test.go | xargs grep -h -o '^func Test[A-Za-z0-9_]*' | sed 's/func //' | paste -sd'|' -)
           go test -race -tags obi -run "^(${TESTS})$" ./cmd/triage-agent
 
+      # Host mode's hardware reading calls the kernel and journalctl.
+      - name: The agent reads this machine
+        run: |
+          go run ./cmd/triage-agent --mode=host --host-health-check | tee check.json
+          jq -e '.reading.volumes | length > 0' check.json
+
       # third_party/obi is its own module (the root's `./...` does not reach
       # it), and this repo patches its HTTP/2 and gRPC decoding, so that
       # package's tests run here too. They need the generated bindings above.
       - name: Test the vendored OBI HTTP/2 decoding
         working-directory: third_party/obi
         run: go test -race ./pkg/ebpf/common/ ./pkg/internal/ebpf/bhpack/
+
+  # Host mode on Windows (docs/adr/0024-host-health-windows-macos.md) calls the
+  # service manager and PowerShell, which only a Windows machine answers.
+  windows:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test
+        run: go test ./hosthealth ./servicetable
+
+      - name: The built spot reads this machine
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go build -o triage-spot.exe ./cmd/triage-agent
+          $out = .\triage-spot.exe --mode=host --host-health-check
+          if ($LASTEXITCODE -ne 0) { throw 'the health check failed' }
+          $report = ($out -join "`n") | ConvertFrom-Json
+          $report.reading.errors
+          if (@($report.services).Count -eq 0) { throw 'no services selected' }
+          if (@($report.reading.volumes).Count -eq 0) { throw 'no drive read' }
+
+      - name: The installed service runs
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\packaging\windows\install.ps1 -Binary "$PWD\triage-spot.exe"
+          Start-Sleep -Seconds 60
+          $log = "$env:ProgramData\triage-spot\agent.log"
+          Get-Content $log
+          if ((Get-Service triage-spot).Status -ne 'Running') { throw 'the service is not running' }
+          if (-not (Select-String -Quiet -Path $log -Pattern 'health check')) { throw 'no health check ran' }
+          Stop-Service triage-spot
+          .\packaging\windows\uninstall.ps1 -Purge
+
+  # macOS reads its hardware through its own tools and launchd.
+  macos:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: The built spot reads this machine
+        run: |
+          go build -o triage-spot ./cmd/triage-agent
+          sudo ./triage-spot --mode=host --host-health-check | tee check.json
+          jq -e '.reading.volumes | length > 0' check.json
 
   # gcpevents is its own Go module (so `gcloud functions deploy --source ./gcpevents`
   # builds only the function), which means the root module's `./...` above does not
@@ -189,7 +256,7 @@ jobs:
   # still be listed as required; this job waits for every test job instead
   # and fails if one that ran failed, and main asks for this job alone.
   ci:
-    needs: [changes, test, gcpevents, promevents, chart]
+    needs: [changes, test, windows, macos, gcpevents, promevents, chart]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -482,6 +549,12 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           make packages VER="${GITHUB_REF_NAME}"
           cd dist && sha256sum *.deb *.rpm >> triage-agent_linux_sha256sums.txt
+
+      - name: Build the Windows and macOS spot
+        run: |
+          make windows-kit VER="${GITHUB_REF_NAME}"
+          make macos-kit VER="${GITHUB_REF_NAME}"
+          cd dist && sha256sum triage-spot-windows-*.zip triage-spot-macos-*.zip >> checksums.txt
 
       # The host install script the core's install command points at
       # (core ADR-090), stamped with this release's version.

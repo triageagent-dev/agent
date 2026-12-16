@@ -118,6 +118,10 @@ triagectl agent list               # the host, tenant, namespace "host", capabil
 
 The core's agent CA fingerprint comes from `triagectl agent list`. `/etc/triage-agent/env` documents every host flag; the unit reads them from there and runs `--mode=host` itself. The key and certificate stay in `/var/lib/triage-agent/join`, so a restart needs no new approval.
 
+## Hardware health, Windows and macOS
+
+`--mode=host` also runs on Windows (a service) and macOS (a launchd daemon). On all three systems the disks, volumes, battery, memory, processor, graphics and the system itself are virtual apps. Every 15 minutes the agent reads the hardware and the faults of the last week, keeps a daily history on the computer, and sends a warning for what is failing and for what a trend says will fail. `make windows-kit` and `make macos-kit` build zips with installers; see `docs/windows.md`, `docs/macos.md` and `docs/adr/0024-host-health-windows-macos.md`. On Linux, NVMe wear needs `CAP_SYS_ADMIN`, which the packaged unit does not grant.
+
 ## Local TUI and monitoring API
 
 Both are off by default.

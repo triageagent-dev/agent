@@ -14,12 +14,14 @@ import (
 	"time"
 
 	"github.com/triageagent-dev/agent/agentui"
+	"github.com/triageagent-dev/agent/hosthealth"
 	"github.com/triageagent-dev/agent/internal/annotationkeys"
 	"github.com/triageagent-dev/agent/logexporter"
 	"github.com/triageagent-dev/agent/logmetrics"
 	"github.com/triageagent-dev/agent/push"
 	"github.com/triageagent-dev/agent/redsource"
 	"github.com/triageagent-dev/agent/usemetrics"
+	"go.uber.org/zap/zapcore"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -33,7 +35,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"go.uber.org/zap/zapcore"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	// +kubebuilder:scaffold:imports
@@ -133,7 +134,9 @@ func main() {
 	var otlpInsecure, sensorOTLPRole bool
 	var sensorController, sensorCAFile, sensorTokenFile string
 	var sensorTick time.Duration
-	var hostNamespace, hostUnits, hostCgroupRoot string
+	var hostNamespace, hostUnits, hostCgroupRoot, hostHealthFile, logFile string
+	var hostHealthInterval time.Duration
+	var hostHealthCheck bool
 	var hostLogFiles namespaceList
 
 	// --mode selects what this binary process runs. "controller" (default) runs
@@ -145,7 +148,11 @@ func main() {
 		`Role this process runs. Repeat for several: --mode=ebpf --mode=node-exporter --mode=log-exporter runs each as a goroutine in one process. Omit for "controller" (push mode plus its optional collectors).`)
 	// Host mode (docs/adr/0018-linux-host-mode.md): --mode=host runs the agent
 	// on a plain Linux host with no Kubernetes API.
-	flag.StringVar(&hostNamespace, "host-namespace", defaultHostNamespace, "host mode: the one synthetic namespace every unit of this host reports under. Hosts running the same services share one value so their services merge in the core graph.")
+	flag.StringVar(&hostNamespace, "host-namespace", "", "host mode: the one synthetic namespace every unit of this host reports under (default \"host\"; on Windows the computer's name, so each computer stays apart). Hosts running the same services share one value so their services merge in the core graph.")
+	flag.DurationVar(&hostHealthInterval, "host-health-interval", hosthealth.DefaultInterval, "host mode on Windows: how often the hardware and the fault events are read.")
+	flag.BoolVar(&hostHealthCheck, "host-health-check", false, "host mode on Windows: read the computer once, print the reading, the findings and the selected services as JSON, and exit. Nothing is sent.")
+	flag.StringVar(&hostHealthFile, "host-health-file", "", "host mode on Windows: read the health from this saved reading instead of the computer, to try the findings. They are sent marked as simulated.")
+	flag.StringVar(&logFile, "log-file", "", "append the log to this file instead of standard error (a Windows service has none).")
 	flag.StringVar(&hostUnits, "host-units", "", "host mode: comma-separated globs of the systemd units to observe (e.g. nginx.service,app-*.service). Empty selects every enabled service except a built-in denylist.")
 	flag.Var(&hostLogFiles, "host-log-files", "host mode: <unit>=<glob> of a plain log file a service writes instead of journald; repeat or comma-separate. Matching files are counted under the unit's service name.")
 	flag.StringVar(&hostCgroupRoot, "cgroup-root", "/sys/fs/cgroup", "host mode: root of the cgroup v2 filesystem the unit cgroups are read from.")
@@ -324,6 +331,14 @@ func main() {
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
+	if logFile != "" {
+		w, err := openLogFile(logFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "--log-file:", err)
+			os.Exit(1)
+		}
+		opts.DestWriter = w
+	}
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 	applyMemoryLimit(setupLog)
 
@@ -455,7 +470,7 @@ func main() {
 		}
 		joinStateDirSet := false
 		flag.Visit(func(f *flag.Flag) { joinStateDirSet = joinStateDirSet || f.Name == "join-state-dir" })
-		os.Exit(runHost(hostOptions{
+		o := hostOptions{
 			standalone: standalone, endpoint: triageEndpoint, allowPlaintext: coreAllowPlaintext, insecure: coreInsecure,
 			cluster: clusterName, tenant: targetTenant,
 			joinCAFingerprint: joinCAFingerprint, joinStateDir: hostJoinStateDir(joinStateDir, joinStateDirSet), joinSecret: joinSecret,
@@ -467,7 +482,16 @@ func main() {
 			tick:       sensorTick,
 			logMetrics: logMetricsEnabled, useMetrics: useMetricsEnabled, redMetrics: redMetricsEnabled, topology: topologyEnabled,
 			logOptions: logMetricsOptions, useOptions: useMetricsOptions, redOptions: redMetricsOptions,
-		}))
+			healthInterval: hostHealthInterval, healthFile: hostHealthFile,
+			platform: newHostPlatform(),
+		}
+		if !joinStateDirSet && o.platform.joinStateDir != "" {
+			o.joinStateDir = o.platform.joinStateDir
+		}
+		if hostHealthCheck {
+			os.Exit(runHealthCheck(context.Background(), o, os.Stdout))
+		}
+		os.Exit(runHost(o))
 	}
 
 	// No Kubernetes watching (docs/adr/0021-otlp-only-no-kubernetes-watch.md):

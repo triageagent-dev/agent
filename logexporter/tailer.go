@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"sync/atomic"
-	"syscall"
 
 	"github.com/go-logr/logr"
 )
@@ -79,7 +78,7 @@ func (t *tailer) open() (*os.File, error) {
 	if !t.hostFile {
 		return os.Open(t.path)
 	}
-	return os.OpenFile(t.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	return openNoFollow(t.path)
 }
 
 // stat is the rotation check's stat: it does not follow a symlink for a
@@ -90,18 +89,6 @@ func (t *tailer) stat() (os.FileInfo, error) {
 		return os.Lstat(t.path)
 	}
 	return os.Stat(t.path)
-}
-
-// fileIno extracts the inode from an os.FileInfo via its platform Sys() value.
-// syscall.Stat_t.Ino is present (as uint64) on every platform this module
-// builds for (Linux in production, Darwin for local dev/test), so no build
-// tags are needed.
-func fileIno(fi os.FileInfo) (uint64, bool) {
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0, false
-	}
-	return uint64(st.Ino), true
 }
 
 // openFresh (re)opens t.path, replacing any existing file handle and resetting
