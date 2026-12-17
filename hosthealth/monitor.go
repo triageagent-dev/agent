@@ -5,6 +5,7 @@ package hosthealth
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,12 @@ const (
 	repeatEvery = 24 * time.Hour
 	// retryEvery is how often findings that could not be sent are tried.
 	retryEvery = 30 * time.Second
+	// pokeSettle collects the events that arrive together before the
+	// computer is read for them.
+	pokeSettle = 10 * time.Second
+	// pokeGap is the least time between two readings a fault asks for: a
+	// failing disk logs without end.
+	pokeGap = 5 * time.Minute
 	// confirmAfter is how many retry ticks one connection must outlive
 	// before a finding sent on it counts as delivered: longer than it takes
 	// to notice a connection that died while the computer slept. Ticks, not
@@ -43,8 +50,10 @@ type Options struct {
 	Link func() (connection uint64, up bool)
 	// Service names the application of a service by its display name.
 	Service ServiceName
-	Log     logr.Logger
-	Now     func() time.Time
+	// Mark starts the note of a check that did not read this computer.
+	Mark string
+	Log  logr.Logger
+	Now  func() time.Time
 }
 
 type inflight struct {
@@ -62,7 +71,13 @@ type Monitor struct {
 	// inflight holds findings sent and not yet counted as delivered.
 	inflight map[string]inflight
 
-	mu         sync.Mutex
+	poke chan struct{}
+	// settle and gap are pokeSettle and pokeGap, shorter in tests.
+	settle, gap time.Duration
+
+	mu sync.Mutex
+	// counts is what the applications did since the last reading.
+	counts     map[string]float64
 	components map[string]push.AppEvent
 	changed    chan struct{}
 }
@@ -82,7 +97,28 @@ func New(o Options) *Monitor {
 		o.Log.Error(err, "the health history is unreadable; starting a new one")
 	}
 	return &Monitor{opts: o, history: h, components: map[string]push.AppEvent{},
-		inflight: map[string]inflight{}, changed: make(chan struct{}, 1)}
+		inflight: map[string]inflight{}, changed: make(chan struct{}, 1), poke: make(chan struct{}, 1),
+		settle: pokeSettle, gap: pokeGap}
+}
+
+// Poke asks for a reading soon: a fault was just logged. Faults that follow
+// one another share a reading.
+func (m *Monitor) Poke() {
+	select {
+	case m.poke <- struct{}{}:
+	default:
+	}
+}
+
+// Count adds one thing an application did, such as AppErrors, to its day.
+// The next reading judges the day.
+func (m *Monitor) Count(app, what string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.counts == nil {
+		m.counts = map[string]float64{}
+	}
+	m.counts[appSeries(app, what)]++
 }
 
 // Run reads the computer now and every interval until ctx ends.
@@ -91,6 +127,8 @@ func (m *Monitor) Run(ctx context.Context) error {
 	defer read.Stop()
 	retry := time.NewTicker(retryEvery)
 	defer retry.Stop()
+	var asked <-chan time.Time
+	var last time.Time // the last reading a fault asked for
 	for {
 		m.Check(ctx)
 		for wait := true; wait; {
@@ -99,6 +137,12 @@ func (m *Monitor) Run(ctx context.Context) error {
 				return nil
 			case <-read.C:
 				wait = false
+			case <-m.poke:
+				if asked == nil {
+					asked = time.After(max(m.settle, m.gap-time.Since(last)))
+				}
+			case <-asked:
+				asked, last, wait = nil, time.Now(), false
 			case <-retry.C:
 				m.confirm()
 				m.flush()
@@ -121,8 +165,13 @@ func (m *Monitor) Check(ctx context.Context) {
 	}
 	now := m.opts.Now()
 	m.history.Record(now, s)
-	m.publish(Components(s))
+	m.mu.Lock()
+	counts := m.counts
+	m.counts = nil
+	m.mu.Unlock()
+	m.history.addCounts(now, counts)
 	findings := Analyze(now, s, m.history, m.opts.Service)
+	m.publish(append(Components(s), m.status(now, findings)))
 
 	current := map[string]bool{}
 	m.pending = m.pending[:0]
@@ -208,6 +257,34 @@ func (m *Monitor) save() {
 	if err := m.history.Save(m.opts.HistoryPath); err != nil {
 		m.opts.Log.Error(err, "save the health history")
 	}
+}
+
+// componentCheck is the health check itself as an application: the proof that
+// the computer is looked at, and the one that is not ready while a serious
+// finding stands.
+const componentCheck = "health-check"
+
+// noteSerious is how many serious findings the note spells out.
+const noteSerious = 3
+
+// status is the result of one check. Its note has the time, so every check
+// reaches the core, also one that found nothing.
+func (m *Monitor) status(now time.Time, findings []Finding) push.AppEvent {
+	var serious []string
+	for _, f := range findings {
+		if f.Serious {
+			serious = append(serious, f.Message)
+		}
+	}
+	note := fmt.Sprintf("%schecked %s, findings: %d", m.opts.Mark, now.UTC().Format("2006-01-02 15:04 UTC"), len(findings))
+	if n := len(serious); n > 0 {
+		note += fmt.Sprintf(", serious: %d (%s", n, strings.Join(serious[:min(n, noteSerious)], "; "))
+		if n > noteSerious {
+			note += "; ..."
+		}
+		note += ")"
+	}
+	return push.AppEvent{Name: componentCheck, Kind: "Health", Ready: len(serious) == 0, Note: note}
 }
 
 // Components lists the hardware of a reading as applications. A component is

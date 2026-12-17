@@ -12,14 +12,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
 
 	"github.com/triageagent-dev/agent/hosthealth"
 	"github.com/triageagent-dev/agent/hostunits"
+	"github.com/triageagent-dev/agent/metricset"
 	"github.com/triageagent-dev/agent/push"
 	"github.com/triageagent-dev/agent/sensorstream"
+	"github.com/triageagent-dev/agent/servicetable"
+	"github.com/triageagent-dev/agent/winlive"
 )
 
 // hostPlatform is what host mode does differently on an operating system
@@ -36,6 +40,14 @@ type hostPlatform struct {
 	health *platformHealth
 	// noJournal drops the journald LOG role.
 	noJournal bool
+	// logs is the LOG role where the system pushes its entries.
+	logs func(o hostOptions, l liveSignals) (sensorstream.RoleSource, func(context.Context) error)
+	// requests counts web requests where there is no eBPF.
+	requests func(o hostOptions, l liveSignals) (sensorstream.RoleSource, func(context.Context) error)
+	// programs lists the watched applications that are not services.
+	programs func() []servicetable.Program
+	// describe says what the computer is.
+	describe func() computer
 	// joinStateDir replaces the Linux default where --join-state-dir is not
 	// given.
 	joinStateDir string
@@ -50,6 +62,129 @@ type platformHealth struct {
 	collect hosthealth.Collector
 	// service names a service's application by its display name.
 	service hosthealth.ServiceName
+}
+
+// liveSignals is what a platform that is pushed its entries and requests
+// works with.
+type liveSignals struct {
+	// watched names the applications to follow.
+	watched func() []string
+	// onFault is told of a fault of the computer.
+	onFault func()
+	// report sends one error of a watched application at once.
+	report func(winlive.Warning)
+}
+
+// What --host-telemetry takes.
+const (
+	telemetryFull     = "full"
+	telemetryCritical = "critical"
+	// criticalStatusEvery is the sensor_state period with critical telemetry.
+	criticalStatusEvery = 15 * time.Minute
+)
+
+// reportFor is where the errors of the watched applications go: to the core
+// one by one, or with critical telemetry into the computer's own daily counts,
+// which the health findings are made from. A crash goes to the core always.
+func reportFor(o hostOptions, health *hosthealth.Monitor, send func(winlive.Warning)) func(winlive.Warning) {
+	if !o.critical() || health == nil {
+		return send
+	}
+	return func(w winlive.Warning) {
+		if what, ok := w.Countable(); ok {
+			health.Count(w.App, what)
+			return
+		}
+		send(w)
+	}
+}
+
+// cached keeps what read returns for ttl, so a busy caller, such as one per
+// web request, costs no more than a quiet one.
+func cached[T any](ttl time.Duration, read func() T) func() T {
+	var mu sync.Mutex
+	var value T
+	var at time.Time
+	return func() T {
+		mu.Lock()
+		defer mu.Unlock()
+		if at.IsZero() || time.Since(at) >= ttl {
+			value, at = read(), time.Now()
+		}
+		return value
+	}
+}
+
+// watchedTTL is how long the list of watched applications is used before it
+// is put together again. The marks behind it are read once a minute.
+const watchedTTL = 5 * time.Second
+
+// watchList joins the selected services and the marked programs. programs
+// leaves out those that are a service already: two sources must not use one
+// name.
+func watchList(units func() []string, marked func() []servicetable.Program) (watched, programs func() []string) {
+	programs = func() []string {
+		services := units()
+		var out []string
+		for _, p := range marked() {
+			if !slices.Contains(services, p.Name) && !slices.Contains(out, p.Name) {
+				out = append(out, p.Name)
+			}
+		}
+		return out
+	}
+	return cached(watchedTTL, func() []string { return slices.Concat(units(), programs()) }), programs
+}
+
+// programsEvery is how often the marked programs are read again.
+const programsEvery = time.Minute
+
+// programSource offers the marked programs as applications.
+type programSource struct{ list func() []string }
+
+// Watch implements push.AppSource.
+func (s programSource) Watch(ctx context.Context, emit func(push.AppEvent)) error {
+	t := time.NewTicker(programsEvery)
+	defer t.Stop()
+	sent := map[string]bool{}
+	for {
+		now := map[string]bool{}
+		for _, name := range s.list() {
+			now[name] = true
+			if !sent[name] {
+				emit(push.AppEvent{Name: name, Kind: "Program", Ready: true})
+			}
+		}
+		for name := range sent {
+			if !now[name] {
+				emit(push.AppEvent{Name: name, Deleted: true})
+			}
+		}
+		sent = now
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// pushedRoles adds what the platform is pushed instead of reading: the LOG
+// role and the web requests. It returns their loops.
+func pushedRoles(o hostOptions, roles map[string]sensorstream.RoleSource, l liveSignals) (loops []func(context.Context) error) {
+	if o.platform.logs != nil && o.logMetrics {
+		role, loop := o.platform.logs(o, l)
+		if role != nil {
+			roles[metricset.RoleLogExporter] = role
+			loops = append(loops, loop)
+		}
+	}
+	if o.platform.requests != nil && o.redMetrics {
+		role, loop := o.platform.requests(o, l)
+		roles[metricset.RoleEBPF] = role
+		loops = append(loops, loop)
+	}
+	return loops
 }
 
 // simulatedMark starts every message of a finding made from a saved reading,
@@ -69,11 +204,11 @@ func healthOptions(o hostOptions, pusher *push.Pusher, log logr.Logger) hostheal
 	}
 	return hosthealth.Options{
 		Collect: collect, Interval: o.healthInterval, HistoryPath: history,
-		Service: o.platform.health.service, Log: log.WithName("health"),
+		Service: o.platform.health.service, Mark: mark, Log: log.WithName("health"),
 		Link: pusher.HostLink,
 		Send: func(f hosthealth.Finding) bool {
-			return pusher.SendHostEvent(push.HostEvent{Kind: f.Kind, Name: f.Component,
-				Reason: f.Reason, Message: mark + f.Message})
+			return pusher.SendHostEvent(o.hostEvent(push.HostEvent{Kind: f.Kind, Name: f.Component,
+				Reason: f.Reason, Message: mark + f.Message}))
 		},
 	}
 }

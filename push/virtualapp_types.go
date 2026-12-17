@@ -77,4 +77,6 @@ type ObjectStatus struct {
 	Status        string `json:"status,omitempty"`
 	Replicas      int64  `json:"replicas,omitempty"`
 	ReadyReplicas int64  `json:"readyReplicas,omitempty"`
+	// Message is the component's own words about its state (AppEvent.Note).
+	Message string `json:"message,omitempty"`
 }

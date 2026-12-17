@@ -110,6 +110,10 @@ type HostLogOptions struct {
 	LogFiles []HostLogFile
 	// Start launches journalctl; default ExecJournalStart("journalctl").
 	Start JournalStart
+	// Follow replaces the journal where there is none (Windows): it calls
+	// add for every entry until ctx ends. Priority is syslog's: 0 to 3 an
+	// error, 4 a warning, above that or negative is judged by the text.
+	Follow func(ctx context.Context, add func(service string, priority int, message string)) error
 
 	// Classification and sampling: same meaning and defaults as Options.
 	ErrorRegex           string
@@ -191,9 +195,44 @@ func (h *HostLog) Run(ctx context.Context) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); h.runFiles(ctx) }()
 	}
-	h.runJournal(ctx)
+	if h.opts.Follow != nil {
+		h.runFollow(ctx)
+	} else {
+		h.runJournal(ctx)
+	}
 	wg.Wait()
 	return nil
+}
+
+// runFollow keeps the platform's own source running.
+func (h *HostLog) runFollow(ctx context.Context) {
+	for ctx.Err() == nil {
+		if err := h.opts.Follow(ctx, h.add); err != nil && ctx.Err() == nil {
+			h.log.Error(err, "following the system's log failed; trying again")
+		}
+		if !sleepCtx(ctx, h.opts.BackoffMax) {
+			return
+		}
+	}
+}
+
+// add counts one pushed entry.
+func (h *HostLog) add(service string, priority int, message string) {
+	h.self.bytesProcessed.Add(uint64(len(message)))
+	h.self.linesProcessed.Add(1)
+	cs := h.reg.getOrCreate(h.opts.Namespace, service)
+	msg := []byte(message)
+	cs.total.Add(1)
+	var v verdict
+	switch {
+	case priority >= 0 && priority <= 3:
+		v = verdictError
+	case priority == 4:
+		v = verdictWarn
+	default:
+		v = h.cls.classify(msg)
+	}
+	record(cs, v, msg, h.cls)
 }
 
 // normalizeUnits returns the sorted, de-duplicated unit names with the

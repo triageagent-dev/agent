@@ -18,9 +18,14 @@ import (
 
 	"github.com/triageagent-dev/agent/hosthealth"
 	"github.com/triageagent-dev/agent/hostunits"
+	"github.com/triageagent-dev/agent/logmetrics"
 	"github.com/triageagent-dev/agent/metricset"
 	"github.com/triageagent-dev/agent/push"
+	"github.com/triageagent-dev/agent/redsource"
 	"github.com/triageagent-dev/agent/sensorstream"
+	"github.com/triageagent-dev/agent/servicetable"
+	"github.com/triageagent-dev/agent/usemetrics"
+	"github.com/triageagent-dev/agent/winlive"
 )
 
 // The Windows platform with its system calls replaced, so what host mode does
@@ -168,5 +173,220 @@ func TestHealthCheckPrintsTheReading(t *testing.T) {
 	}
 	if len(r.Findings) != 1 || r.Findings[0].Reason != "VolumeAlmostFull" || len(r.Reading.Volumes) != 1 {
 		t.Fatalf("report = %s", out.String())
+	}
+}
+
+func TestPushedRoles(t *testing.T) {
+	o := windowsLikeOptions(t)
+	var faults int
+	o.platform.logs = func(_ hostOptions, l liveSignals) (sensorstream.RoleSource, func(context.Context) error) {
+		return fixedRole{}, func(context.Context) error {
+			if slices.Contains(l.watched(), "spooler") {
+				l.onFault()
+			}
+			return nil
+		}
+	}
+	requests := 0
+	o.platform.requests = func(hostOptions, liveSignals) (sensorstream.RoleSource, func(context.Context) error) {
+		requests++
+		return fixedRole{}, func(context.Context) error { return nil }
+	}
+	o.logMetrics, o.redMetrics = true, true
+	roles := map[string]sensorstream.RoleSource{}
+	loops := pushedRoles(o, roles, liveSignals{watched: func() []string { return []string{"spooler"} }, onFault: func() { faults++ }})
+	for _, l := range loops {
+		_ = l(context.Background())
+	}
+	if len(roles) != 2 || len(loops) != 2 || faults != 1 {
+		t.Fatalf("roles %d loops %d faults %d", len(roles), len(loops), faults)
+	}
+	o.logMetrics, o.redMetrics = false, false
+	roles = map[string]sensorstream.RoleSource{}
+	if loops = pushedRoles(o, roles, liveSignals{}); len(roles) != 0 || len(loops) != 0 || requests != 1 {
+		t.Fatal("a role ran with its collector off")
+	}
+}
+
+func TestProgramsAreApplications(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	got := make(chan push.AppEvent, 4)
+	go func() {
+		_ = programSource{func() []string { return []string{"editor.exe"} }}.Watch(ctx, func(e push.AppEvent) { got <- e })
+	}()
+	select {
+	case e := <-got:
+		if e.Name != "editor.exe" || e.Kind != "Program" || !e.Ready {
+			t.Fatalf("event = %+v", e)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no application for the program")
+	}
+}
+
+// One error of a watched program reaches the core by itself, redacted: the
+// collectors' thresholds are not in its way.
+func TestOneErrorIsSentAtOnce(t *testing.T) {
+	o := windowsLikeOptions(t)
+	o.units, o.platform.health = nil, nil
+	o.logOptions = func() logmetrics.Options { return logmetrics.Options{} }
+	o.platform.programs = func() []servicetable.Program { return []servicetable.Program{{Name: "editor.exe"}} }
+	o.platform.logs = func(_ hostOptions, l liveSignals) (sensorstream.RoleSource, func(context.Context) error) {
+		return fixedRole{}, func(ctx context.Context) error {
+			if slices.Contains(l.watched(), "editor.exe") {
+				l.report(winlive.Warning{App: "editor.exe", Reason: "ErrorLogged", Message: "login password=hunter2"})
+			}
+			<-ctx.Done()
+			return nil
+		}
+	}
+	if err := o.validate(); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := buildHost(o, logr.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := &frames{}
+	rt.pusher.SetObserver(seen)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, run := range rt.runnables {
+		go func() { _ = run(ctx) }()
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if got := seen.events(); len(got) > 0 {
+			if e := got[0]; e.InvolvedObject.Name != "editor.exe" || e.InvolvedObject.Kind != "Program" || e.Message != "login password=***" {
+				t.Fatalf("event = %+v", e)
+			}
+			return
+		}
+	}
+	t.Fatal("the error was not sent")
+}
+
+func TestWatchListReadsTheMarksOnce(t *testing.T) {
+	reads := 0
+	marked := cached(time.Hour, func() []servicetable.Program {
+		reads++
+		return []servicetable.Program{{Name: "pool"}, {Name: "spooler"}, {Name: "pool"}}
+	})
+	watched, programs := watchList(func() []string { return []string{"spooler"} }, marked)
+	for range 1000 {
+		watched()
+	}
+	if got := watched(); !slices.Equal(got, []string{"spooler", "pool"}) {
+		t.Errorf("watched = %v", got)
+	}
+	if got := programs(); !slices.Equal(got, []string{"pool"}) {
+		t.Errorf("programs = %v: a service must not be listed twice", got)
+	}
+	if reads != 1 {
+		t.Errorf("the marks were read %d times", reads)
+	}
+}
+
+// With critical telemetry an error is counted, a crash is sent, and no
+// collector runs.
+func TestCriticalTelemetry(t *testing.T) {
+	run := func(telemetry string) (reasons []string, loops int) {
+		o := windowsLikeOptions(t)
+		o.units, o.telemetry, o.useMetrics, o.redMetrics = nil, telemetry, true, true
+		o.logOptions = func() logmetrics.Options { return logmetrics.Options{} }
+		o.useOptions = func() usemetrics.Options { return usemetrics.Options{} }
+		o.redOptions = func() redsource.Options { return redsource.Options{Profile: redsource.ProfileOBI, EnableRED: true} }
+		o.platform.health = &platformHealth{collect: func(context.Context) (hosthealth.Snapshot, error) { return hosthealth.Snapshot{}, nil }}
+		told := make(chan struct{})
+		o.platform.logs = func(_ hostOptions, l liveSignals) (sensorstream.RoleSource, func(context.Context) error) {
+			return fixedRole{}, func(ctx context.Context) error {
+				defer close(told)
+				crash, _ := winlive.LineOf(hosthealth.Event{Provider: "Application Error", ID: 1000, Level: 2, Data: []string{"erp.exe"}}, winlive.Names{}, []string{"erp.exe"})
+				l.report(winlive.RequestWarning("erp.exe", "GET", "/", 500))
+				l.report(winlive.Warning{App: crash.Service, Reason: crash.Reason, Key: crash.Key, Message: crash.Message})
+				return nil
+			}
+		}
+		if err := o.validate(); err != nil {
+			t.Fatal(err)
+		}
+		rt, err := buildHost(o, logr.Discard())
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := &frames{}
+		rt.pusher.SetObserver(seen)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		for _, r := range rt.runnables {
+			go func() { _ = r(ctx) }()
+		}
+		<-told
+		time.Sleep(200 * time.Millisecond)
+		for _, e := range seen.events() {
+			reasons = append(reasons, e.Reason)
+		}
+		slices.Sort(reasons)
+		return reasons, len(rt.runnables)
+	}
+	full, fullLoops := run(telemetryFull)
+	critical, criticalLoops := run(telemetryCritical)
+	if !slices.Equal(full, []string{"ProgramCrashed", "RequestFailed"}) || !slices.Equal(critical, []string{"ProgramCrashed"}) {
+		t.Errorf("full sent %v, critical %v", full, critical)
+	}
+	if fullLoops-criticalLoops != 3 {
+		t.Errorf("full runs %d loops, critical %d: the three collectors must be off", fullLoops, criticalLoops)
+	}
+	o := windowsLikeOptions(t)
+	o.telemetry = "some"
+	if err := o.validate(); err == nil {
+		t.Error("an unknown --host-telemetry was taken")
+	}
+}
+
+// With critical telemetry the computer is one application and its parts are
+// the components; a warning about a part is about the computer.
+func TestCriticalTelemetryMakesOneComputer(t *testing.T) {
+	o := windowsLikeOptions(t)
+	o.units, o.logMetrics, o.telemetry = nil, false, telemetryCritical
+	o.platform.programs = func() []servicetable.Program { return []servicetable.Program{{Name: "erp.exe"}} }
+	o.platform.describe = func() computer {
+		return computer{model: "Maker Book 5", memory: "16 GB", system: "Windows 11 Pro 24H2", version: "10.0.26100"}
+	}
+	if err := o.validate(); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := buildHost(o, logr.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := &frames{}
+	rt.pusher.SetObserver(seen)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, run := range rt.runnables {
+		go func() { _ = run(ctx) }()
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		warnings, apps := seen.events(), rt.pusher.Apps()
+		if len(warnings) > 0 && len(apps) == 1 && len(apps[0].Status.Objects) == 7 {
+			a, e := apps[0], warnings[0]
+			if a.Name != "desktop-ab12" || a.Spec.Descriptor.Version != "10.0.26100" ||
+				a.Spec.Descriptor.Description != "Maker Book 5 · 16 GB · Windows 11 Pro 24H2" {
+				t.Errorf("app = %s %+v", a.Name, a.Spec.Descriptor)
+			}
+			// The nearly full volume makes the computer not ready, and says so.
+			if c := a.Status.Conditions[0]; a.Status.ComponentsReady != "6/7" || string(c.Status) != "False" ||
+				!strings.HasPrefix(c.Message, "checked ") || !strings.Contains(c.Message, "serious: 1 (volume C: has 8.0% free") {
+				t.Errorf("status = %s %+v", a.Status.ComponentsReady, c)
+			}
+			if e.InvolvedObject.Name != "desktop-ab12" || !strings.HasPrefix(e.Message, "volume-c: volume C: has 8.0% free") {
+				t.Errorf("warning on %s: %s", e.InvolvedObject.Name, e.Message)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d warnings, %d apps %+v", len(warnings), len(apps), apps)
+		}
 	}
 }

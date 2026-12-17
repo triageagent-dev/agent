@@ -43,6 +43,9 @@ type Unit struct {
 	// Type is the service's Type= setting (simple, oneshot, ...); empty when
 	// the unit is not loaded.
 	Type string
+	// Marked is a unit its owner asked to have watched (Windows' registry
+	// annotation): it is selected whatever else says.
+	Marked bool
 }
 
 // Bus is the part of systemd's D-Bus API the discoverer needs. The real
@@ -146,6 +149,9 @@ func matchAny(globs []string, unit string) bool {
 func Selected(u Unit, globs []string) bool {
 	if !strings.HasSuffix(u.Name, suffix) || strings.HasSuffix(u.Name, "@"+suffix) {
 		return false
+	}
+	if u.Marked {
+		return true
 	}
 	if len(globs) > 0 {
 		return matchAny(globs, u.Name)

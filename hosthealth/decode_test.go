@@ -11,7 +11,7 @@ import (
 )
 
 func TestParseEventXML(t *testing.T) {
-	e, err := parseEventXML(`<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+	e, err := ParseEventXML(`<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
 <System><Provider Name='Application Error'/><EventID Qualifiers='0'>1000</EventID>
 <TimeCreated SystemTime='2026-03-19T10:00:00.1234567Z'/></System>
 <EventData><Data Name='AppName'>editor.exe</Data><Data>1.0</Data><Data>x</Data><Data>m.dll</Data><Data>C:\Users\alice\editor.exe</Data></EventData></Event>`)
@@ -23,8 +23,8 @@ func TestParseEventXML(t *testing.T) {
 		t.Fatalf("event = %+v", e)
 	}
 	for _, bad := range []string{"", "<Event>", "<Event><System/></Event>"} {
-		if _, err := parseEventXML(bad); err == nil {
-			t.Errorf("parseEventXML(%q) accepted", bad)
+		if _, err := ParseEventXML(bad); err == nil {
+			t.Errorf("ParseEventXML(%q) accepted", bad)
 		}
 	}
 }
@@ -78,5 +78,17 @@ func TestEventQueriesAreReportedByARule(t *testing.T) {
 				t.Errorf("event %s %d is read and no rule reports it", q.provider, id)
 			}
 		}
+	}
+}
+
+func TestParseEventXMLMasksPeople(t *testing.T) {
+	e, err := ParseEventXML(`<Event><System><Provider Name='P'/><EventID>1</EventID><Level>2</Level>
+<TimeCreated SystemTime='2026-03-19T10:00:00Z'/><Execution ProcessID='42' ThreadID='1'/><Channel>P/Admin</Channel></System>
+<EventData><Data Name='TargetUserName'>alice</Data><Data Name='UserSid'>S-1</Data><Data Name='AppName'>a.exe</Data></EventData></Event>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.PID != 42 || e.Channel != "P/Admin" || e.Level != 2 || strings.Join(e.Data, " ") != "*** *** a.exe" {
+		t.Fatalf("event = %+v", e)
 	}
 }

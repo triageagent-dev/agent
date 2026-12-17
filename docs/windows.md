@@ -67,11 +67,102 @@ Stop-Service triage-spot
 Start-Service triage-spot
 ```
 
-## Choosing services
+## Choosing what is watched
 
-By default: every service that starts automatically, without a trigger. To
-name them, add `--host-units` with patterns to the service's command line,
-such as `--host-units=mssql*,spooler`.
+**Nothing is watched until you mark it.** Without marks the spot reports the
+hardware and the system's own faults only. The mark is the annotation
+Kubernetes workloads carry, `triageagent.dev/triage`, kept in the registry.
+It takes effect within a minute, without a restart.
+
+```powershell
+# a Windows service
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\MSSQLSERVER" /v triageagent.dev/triage /t REG_SZ /d true /f
+
+# a program, or an IIS application pool
+reg add "HKLM\SOFTWARE\triageagent.dev\Apps\DefaultAppPool" /v triageagent.dev/triage /t REG_SZ /d true /f
+```
+
+Name a program with its ending, such as `editor.exe`. `false` never watches it.
+
+Windows does not always write an app's name on its log entries. The spot
+matches the entry's source by name, then by the process that wrote it. Where
+neither fits, or the app has a log of its own, name the sources or logs
+beside the mark, with commas between them:
+
+```powershell
+# the print spooler writes to a log of its own
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\Spooler" /v triageagent.dev/triage /t REG_SZ /d true /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\Spooler" /v triageagent.dev/logs /t REG_SZ /d "Microsoft-Windows-PrintService/Admin" /f
+```
+
+For a fleet, push the same values with Group Policy
+or Intune. `--host-units` with patterns (`mssql*,spooler`) watches services
+without marking them.
+
+For a watched app the spot sends:
+
+| What | For | When |
+|---|---|---|
+| up or failed, CPU | services | every minute |
+| each error in the event log | services and programs | as it is written |
+| each web request answered 500 or above | what answers through Windows' HTTP server, such as IIS | as it happens |
+| warning counts | services and programs | every minute, when an app logs 10 or more |
+| error rate and latency of web requests | as above | every minute, when they leave the normal range |
+
+The same error again is sent as one with its number, after 5 minutes, then
+10, up to an hour. All apps together send at most 20 at once and one a minute
+after that; the rest wait. Requests that go well are counted on the computer
+and not sent.
+
+Paths are cut to their file names. Account names are masked where the spot
+can tell them: `DOMAIN\name`, this computer's own accounts, and values Windows
+labels as a user. A name an app writes bare into its own message, such as a
+database login, can still be sent.
+
+While something is marked, a request pool that is not is named once in the
+log, so you can mark it. Logs an app writes to its own files are not followed.
+
+## Sending less
+
+With `-Telemetry critical` the spot keeps the counting on the computer and
+sends only what a prognosis is made from:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Telemetry critical -Core ...
+```
+
+| | `full` (default) | `critical` |
+|---|---|---|
+| hardware findings and forecasts | at once | at once |
+| crash of a marked app, failed service | at once | at once |
+| one error, one failed web request | at once | counted per day on the computer |
+| an app with 10 or more errors today, and 3 times its usual day | – | one finding, again when it doubles |
+| log, request and CPU metrics | every minute, past a threshold | not sent |
+| the spot's own state | every minute | every 15 minutes |
+| the result of each health check | every 15 minutes | every 15 minutes |
+
+The computer is then one thing in the core, under its `-Name`, not a list of
+disks and services: the parts and the marked apps are its components, and its
+maker and model, processor, memory and Windows version are its description.
+No serial number is read.
+
+Each health check is sent, also one that found nothing: `health-check` is a
+component of the computer (with `full`, an app of its own) with the time of the
+check and the number of findings. While a finding is serious it is not ready,
+so the computer is degraded in the core, which opens an issue and resolves it
+when the finding is gone. Serious are:
+
+- a disk the system reports as failing, and a volume with less than 10% free,
+  for as long as that is so;
+- system crashes, fatal hardware errors, file system corruption, 3 or more
+  disk errors and 3 or more crashes of one service in 7 days, until 24 hours
+  after the last one.
+
+Everything else, such as an app with many errors, is a warning only.
+
+The usual day is the middle one of the last 14. A finding from counts comes
+with the next hardware reading, so within 15 minutes. On a computer already
+joined, run `install.ps1` again with the same values and no `-Key`.
 
 ## Remove
 

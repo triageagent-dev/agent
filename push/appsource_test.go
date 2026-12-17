@@ -85,13 +85,23 @@ func TestAppSource_RestartIsAChangeAndDeleteRemoves(t *testing.T) {
 	p.vapps.recomputeNow(context.Background())
 	p.applyAppEvent(AppEvent{Name: "nginx", Ready: true, Restarts: 1})
 	p.vapps.recomputeNow(context.Background())
+	p.applyAppEvent(AppEvent{Name: "nginx", Ready: true, Restarts: 1, Note: "checked 12:00"})
+	p.vapps.recomputeNow(context.Background())
+	if c := appByName(p, "nginx").Status.Conditions[0]; c.Message != "checked 12:00" {
+		t.Errorf("condition = %+v, want the note as its message", c)
+	}
+	p.applyAppEvent(AppEvent{Name: "nginx", Restarts: 1, Note: "checked 12:15"})
+	p.vapps.recomputeNow(context.Background())
+	if o := appByName(p, "nginx").Status.Objects[0]; o.Status != "Degraded" || o.Message != "checked 12:15" {
+		t.Errorf("component = %+v, want it degraded with the note", o)
+	}
 	p.applyAppEvent(AppEvent{Name: "nginx", Deleted: true})
 	p.vapps.recomputeNow(context.Background())
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(ops) != 3 {
-		t.Fatalf("deltas = %v, want add, update (restart), delete", ops)
+	if len(ops) != 5 {
+		t.Fatalf("deltas = %v, want add, update (restart), two updates (note), delete", ops)
 	}
 	if appByName(p, "nginx") != nil {
 		t.Error("deleted workload still in the snapshot")

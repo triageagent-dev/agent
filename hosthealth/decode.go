@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"math"
+	"regexp"
 	"time"
 )
 
@@ -23,19 +24,32 @@ const (
 	batteryInfoLen = 36
 )
 
-// parseEventXML reads one event as the Windows event log renders it.
-func parseEventXML(doc string) (Event, error) {
+// accountField matches the names of event values that name a person, such as
+// TargetUserName, SubjectUserSid or AccountName.
+var accountField = regexp.MustCompile(`(?i)(?:user|account|login)(?:name|id|sid)?$|[a-z]Sid$`)
+
+// ParseEventXML reads one event as the Windows event log renders it. A value
+// that names a person is masked.
+func ParseEventXML(doc string) (Event, error) {
 	var x struct {
 		System struct {
 			Provider struct {
 				Name string `xml:"Name,attr"`
 			} `xml:"Provider"`
-			EventID     int `xml:"EventID"`
+			EventID   int    `xml:"EventID"`
+			Level     int    `xml:"Level"`
+			Channel   string `xml:"Channel"`
+			Execution struct {
+				PID uint32 `xml:"ProcessID,attr"`
+			} `xml:"Execution"`
 			TimeCreated struct {
 				SystemTime string `xml:"SystemTime,attr"`
 			} `xml:"TimeCreated"`
 		} `xml:"System"`
-		Data []string `xml:"EventData>Data"`
+		Data []struct {
+			Name  string `xml:"Name,attr"`
+			Value string `xml:",chardata"`
+		} `xml:"EventData>Data"`
 	}
 	if err := xml.Unmarshal([]byte(doc), &x); err != nil {
 		return Event{}, fmt.Errorf("parse event: %w", err)
@@ -47,7 +61,15 @@ func parseEventXML(doc string) (Event, error) {
 	if len(x.Data) > eventFields {
 		x.Data = x.Data[:eventFields]
 	}
-	return Event{Provider: x.System.Provider.Name, ID: x.System.EventID, Time: at, Data: x.Data}, nil
+	data := make([]string, len(x.Data))
+	for i, d := range x.Data {
+		data[i] = d.Value
+		if accountField.MatchString(d.Name) && d.Value != "" {
+			data[i] = "***"
+		}
+	}
+	return Event{Provider: x.System.Provider.Name, ID: x.System.EventID, Level: x.System.Level,
+		Channel: x.System.Channel, PID: x.System.Execution.PID, Time: at, Data: data}, nil
 }
 
 // applyNVMeHealth reads the NVMe SMART / health log page (log 02h) into d.

@@ -6,6 +6,7 @@ package servicetable
 import (
 	"context"
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/triageagent-dev/agent/hostunits"
@@ -90,5 +91,71 @@ func TestParseLaunchctl(t *testing.T) {
 	want := map[string]string{"com.example.web": "active", "com.example.broken": "failed", "com.example.stopped": "active"}
 	if !maps.Equal(states, want) {
 		t.Fatalf("states = %v, want %v", states, want)
+	}
+}
+
+func TestOptInWatchesMarkedServicesOnly(t *testing.T) {
+	table := NewTable(func(context.Context) ([]Service, error) {
+		return []Service{
+			{Name: "Spooler", State: 4, AutoStart: true},
+			{Name: "sshd", State: 4, Mark: ParseMark("TRUE")},
+			{Name: "noisy", State: 4, AutoStart: true, Mark: ParseMark("0")},
+		}, nil
+	}).OptIn()
+	units, err := table.Units(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := func(globs []string) (out []string) {
+		for _, u := range units {
+			if hostunits.Selected(u, globs) {
+				out = append(out, hostunits.AppName(u.Name))
+			}
+		}
+		return out
+	}
+	// sshd is on the Linux plumbing list; a mark selects it all the same.
+	if got := selected(nil); !slices.Equal(got, []string{"sshd"}) {
+		t.Fatalf("selected = %v, want the marked one", got)
+	}
+	// Named patterns add to the marks; "false" is never watched.
+	if got := selected([]string{"*"}); !slices.Equal(got, []string{"spooler", "sshd"}) {
+		t.Fatalf("selected by pattern = %v", got)
+	}
+}
+
+func TestProcessAndLogs(t *testing.T) {
+	table := NewTable(func(context.Context) ([]Service, error) {
+		return []Service{{Name: "Spooler", State: 4, PID: 7, Logs: ParseLogs(" A/Admin, B ,")},
+			{Name: "x", State: 4, PID: 9}, {Name: "y", State: 4, PID: 9}}, nil
+	}).OptIn()
+	if _, err := table.Units(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if app, ok := table.Process(7); !ok || app != "spooler" {
+		t.Errorf("process 7 = %q %v", app, ok)
+	}
+	if app, ok := table.Process(9); ok {
+		t.Errorf("a shared process was named %q", app)
+	}
+	if got := table.Logs()["spooler"]; !slices.Equal(got, []string{"A/Admin", "B"}) {
+		t.Errorf("logs = %q", got)
+	}
+}
+
+// The health check can ask before the first poll.
+func TestAppReadsTheListWhenNothingHas(t *testing.T) {
+	reads := 0
+	table := NewTable(func(context.Context) ([]Service, error) {
+		reads++
+		return []Service{{Name: "Spooler", Display: "Print Spooler"}}, nil
+	})
+	for range 2 {
+		if app, ok := table.App("Print Spooler"); !ok || app != "spooler" {
+			t.Fatalf("App = %q %v", app, ok)
+		}
+	}
+	if _, ok := table.App("Unknown"); ok || reads != 1 {
+		t.Fatalf("%d reads, want 1", reads)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -59,10 +60,26 @@ type Finding struct {
 	// that still holds is repeated once a day.
 	Once    bool
 	Message string
+	// Serious marks a finding that makes the computer not ready while it
+	// stands: someone should act now. One counted from events is serious for
+	// seriousFor after the last of them, not for the week they are counted.
+	Serious bool
 }
 
-// Key identifies the finding between readings.
-func (f Finding) Key() string { return f.Component + "/" + f.Reason + "/" + f.Subject }
+// seriousFor is how long after the last crash or error the computer is not
+// ready for it.
+const seriousFor = 24 * time.Hour
+
+// Key identifies the finding between readings. A service is known by its
+// display name alone: which application it belongs to can be unknown for a
+// moment, and the finding is the same one.
+func (f Finding) Key() string {
+	component := f.Component
+	if f.Kind == "Service" {
+		component = "service"
+	}
+	return component + "/" + f.Reason + "/" + f.Subject
+}
 
 // ServiceName maps a service's display name, as an event carries it, to the
 // service's application name.
@@ -75,6 +92,8 @@ func Analyze(now time.Time, s Snapshot, h *History, service ServiceName) []Findi
 		out = append(out, Finding{Component: component, Kind: kind, Reason: reason, Subject: subject,
 			Level: level, Message: fmt.Sprintf(format, args...)})
 	}
+
+	serious := func() { out[len(out)-1].Serious = true }
 
 	for _, d := range s.Disks {
 		if removable(d) {
@@ -89,6 +108,7 @@ func Analyze(now time.Time, s Snapshot, h *History, service ServiceName) []Findi
 			}
 			add(c, "Disk", "DiskUnhealthy", "", level,
 				"the system reports disk %q as %s. Back up its data now.", label, d.Health)
+			serious()
 		}
 		if w := d.Wear; w != nil {
 			if *w >= diskWearHigh {
@@ -131,6 +151,7 @@ func Analyze(now time.Time, s Snapshot, h *History, service ServiceName) []Findi
 		if p < volumeFreeLow {
 			add(c, "Volume", "VolumeAlmostFull", "", step(volumeFreeLow-p, 2),
 				"volume %s has %.1f%% free (%.1f GB)", v.ID, p, *v.Free/1e9)
+			serious()
 		}
 		if rate, ok := h.Trend(c+".freePct", now); ok && rate < 0 {
 			if days := (p - volumeFreeForecast) / -rate; days > 0 && days <= volumeHorizon {
@@ -162,10 +183,12 @@ func Analyze(now time.Time, s Snapshot, h *History, service ServiceName) []Findi
 		}
 	}
 
-	analyzeEvents(now, s.Events, service, func(component, kind, reason, subject string, level int, format string, args ...any) {
+	once := func(component, kind, reason, subject string, level int, format string, args ...any) {
 		add(component, kind, reason, subject, level, format, args...)
 		out[len(out)-1].Once = true
-	})
+	}
+	analyzeEvents(now, s.Events, service, once, serious)
+	analyzeApps(now, h, once)
 	sort.Slice(out, func(i, j int) bool { return out[i].Key() < out[j].Key() })
 	return out
 }
@@ -177,6 +200,8 @@ type addFunc func(component, kind, reason, subject string, level int, format str
 type eventRule struct {
 	component, kind, reason, what string
 	min                           int
+	// serious is a fault someone should act on while it is fresh.
+	serious bool
 }
 
 // Kinds of fault event.
@@ -197,17 +222,30 @@ const (
 )
 
 var rules = map[string]eventRule{
-	KindDiskError:       {ComponentSystem, "Storage", "DiskErrorsLogged", "disk input/output errors or controller resets", 3},
-	KindFSCorrupt:       {ComponentSystem, "Storage", "FileSystemCorrupt", "file system corruption reports", 1},
-	KindHardwareFatal:   {ComponentCPU, "CPU", "HardwareFatalError", "fatal hardware errors", 1},
-	KindCPUCorrected:    {ComponentCPU, "CPU", "HardwareErrorsCorrected", "corrected processor errors", 5},
-	KindMemoryCorrected: {ComponentMemory, "Memory", "MemoryErrorsCorrected", "corrected memory errors", 5},
-	KindBusCorrected:    {ComponentSystem, "Bus", "BusErrorsCorrected", "corrected PCI Express errors", 20},
-	KindUncleanShutdown: {ComponentSystem, "System", "UnexpectedShutdowns", "restarts without a clean shutdown", 2},
-	KindSystemCrash:     {ComponentSystem, "System", "SystemCrash", "system crashes", 1},
-	KindGPUReset:        {ComponentGPU, "GPU", "DisplayDriverResets", "display driver resets or hangs", 3},
-	KindUpdateFailure:   {ComponentSystem, "System", "UpdateFailures", "failed system updates", 3},
-	KindLowMemory:       {ComponentMemory, "Memory", "MemoryExhaustion", "out of memory events", 2},
+	KindDiskError:       {ComponentSystem, "Storage", "DiskErrorsLogged", "disk input/output errors or controller resets", 3, true},
+	KindFSCorrupt:       {ComponentSystem, "Storage", "FileSystemCorrupt", "file system corruption reports", 1, true},
+	KindHardwareFatal:   {ComponentCPU, "CPU", "HardwareFatalError", "fatal hardware errors", 1, true},
+	KindCPUCorrected:    {ComponentCPU, "CPU", "HardwareErrorsCorrected", "corrected processor errors", 5, false},
+	KindMemoryCorrected: {ComponentMemory, "Memory", "MemoryErrorsCorrected", "corrected memory errors", 5, false},
+	KindBusCorrected:    {ComponentSystem, "Bus", "BusErrorsCorrected", "corrected PCI Express errors", 20, false},
+	KindUncleanShutdown: {ComponentSystem, "System", "UnexpectedShutdowns", "restarts without a clean shutdown", 2, false},
+	KindSystemCrash:     {ComponentSystem, "System", "SystemCrash", "system crashes", 1, true},
+	KindGPUReset:        {ComponentGPU, "GPU", "DisplayDriverResets", "display driver resets or hangs", 3, false},
+	KindUpdateFailure:   {ComponentSystem, "System", "UpdateFailures", "failed system updates", 3, false},
+	KindLowMemory:       {ComponentMemory, "Memory", "MemoryExhaustion", "out of memory events", 2, false},
+}
+
+// IsFault reports whether a finding can follow from this event, so it is
+// worth reading the computer at once.
+func IsFault(e Event) bool {
+	if e.Kind != "" {
+		return true
+	}
+	// By provider and id, as the log is queried: a provider also logs what
+	// no rule reads.
+	return slices.ContainsFunc(eventQueries, func(q eventQuery) bool {
+		return strings.EqualFold(q.provider, e.Provider) && slices.Contains(q.ids, e.ID)
+	})
 }
 
 // kindOf is what an event says happened: its own Kind, or what its Windows
@@ -253,10 +291,16 @@ func kindOf(e Event) string {
 // Programs and services are reported from this many failures in the window.
 const crashMin = 3
 
-func analyzeEvents(now time.Time, events []Event, service ServiceName, add addFunc) {
-	counts := map[eventRule]int{}
+func analyzeEvents(now time.Time, events []Event, service ServiceName, add addFunc, serious func()) {
+	counts, last := map[eventRule]int{}, map[eventRule]time.Time{}
 	stopCodes := map[string]bool{}
-	apps, services := map[string]int{}, map[string]int{}
+	apps, services, lastStop := map[string]int{}, map[string]int{}, map[string]time.Time{}
+	later := func(a, b time.Time) time.Time {
+		if b.After(a) {
+			return b
+		}
+		return a
+	}
 	for _, e := range events {
 		if now.Sub(e.Time) > eventWindow {
 			continue
@@ -275,6 +319,7 @@ func analyzeEvents(now time.Time, events []Event, service ServiceName, add addFu
 		case KindServiceCrash:
 			if first != "" {
 				services[first]++
+				lastStop[first] = later(lastStop[first], e.Time)
 			}
 			continue
 		}
@@ -283,6 +328,7 @@ func analyzeEvents(now time.Time, events []Event, service ServiceName, add addFu
 			continue
 		}
 		counts[r]++
+		last[r] = later(last[r], e.Time)
 		if kind == KindSystemCrash {
 			if code, _, _ := strings.Cut(strings.TrimSpace(first), " "); strings.HasPrefix(code, "0x") {
 				stopCodes[code] = true
@@ -298,6 +344,9 @@ func analyzeEvents(now time.Time, events []Event, service ServiceName, add addFu
 			detail = " (stop codes " + strings.Join(sortedKeys(stopCodes), ", ") + ")"
 		}
 		add(r.component, r.kind, r.reason, "", countLevel(n), "%d %s in the last 7 days%s", n, r.what, detail)
+		if r.serious && now.Sub(last[r]) < seriousFor {
+			serious()
+		}
 	}
 	for name, n := range apps {
 		if n >= crashMin {
@@ -317,6 +366,9 @@ func analyzeEvents(now time.Time, events []Event, service ServiceName, add addFu
 		}
 		add(component, "Service", "ServiceCrashes", display, countLevel(n),
 			"service %q stopped unexpectedly %d times in the last 7 days", display, n)
+		if now.Sub(lastStop[display]) < seriousFor {
+			serious()
+		}
 	}
 }
 

@@ -29,6 +29,7 @@ import (
 	"github.com/triageagent-dev/agent/redsource"
 	"github.com/triageagent-dev/agent/sensorstream"
 	"github.com/triageagent-dev/agent/usemetrics"
+	"github.com/triageagent-dev/agent/winlive"
 )
 
 // Host mode (docs/adr/0018-linux-host-mode.md): the agent runs as one process
@@ -102,12 +103,16 @@ type hostOptions struct {
 	uiListen       string             // --ui-listen: the local TUI's loopback address; empty is off
 
 	// Hardware health (ADR-0024), where the platform reads it.
+	telemetry      string        // --host-telemetry: telemetryFull (also when empty) or telemetryCritical
 	healthInterval time.Duration // --host-health-interval
 	healthFile     string        // --host-health-file: a saved reading in place of the computer's
 	// platform is what differs on this operating system; the zero value is
 	// Linux with systemd.
 	platform hostPlatform
 }
+
+// critical is telemetry cut to what a prognosis is made from.
+func (o hostOptions) critical() bool { return o.telemetry == telemetryCritical }
 
 // hostClusterName returns the cluster name a host reports under: the flag
 // value when set, else the short OS host name (the part before the first
@@ -196,6 +201,17 @@ func (o *hostOptions) validate() error {
 	if len(o.logFiles) > 0 && o.platform.noJournal {
 		return errors.New("--host-log-files is not supported on this platform")
 	}
+	switch o.telemetry {
+	case "", telemetryFull, telemetryCritical:
+	default:
+		return fmt.Errorf("--host-telemetry=%s: want %s or %s", o.telemetry, telemetryFull, telemetryCritical)
+	}
+	if o.critical() && o.platform.health == nil {
+		return errors.New("--host-telemetry=critical needs a platform that reads hardware health")
+	}
+	if o.critical() && o.statusEvery <= 0 {
+		o.statusEvery = criticalStatusEvery
+	}
 	if o.healthFile != "" && o.platform.health == nil {
 		return errors.New("--host-health-file needs a platform that reads hardware health (Windows)")
 	}
@@ -249,7 +265,7 @@ func hostRoles(o hostOptions, units func() []string) (map[string]sensorstream.Ro
 		})
 	}
 	// RED and topology from OBI (phase 5); a build without -tags obi registers nothing.
-	if o.redMetrics || o.topology {
+	if (o.redMetrics || o.topology) && o.platform.requests == nil {
 		loops = append(loops, hostRED(roles, o, units)...)
 	}
 	// LOG from journald (phase 4), only when the LOG collector is on, so
@@ -299,19 +315,55 @@ func buildHost(o hostOptions, log logr.Logger) (*hostRuntime, error) {
 		connect = o.platform.services
 	}
 	units := hostunits.New(hostunits.Options{Globs: o.units, Poll: o.platform.poll, Log: log.WithName("hostunits"), Connect: connect})
-	var apps push.AppSource = units
+	sources := []push.AppSource{units}
+	// watched is the selected services and the marked programs.
+	watched := units.Names
+	if o.platform.programs != nil {
+		var programs func() []string
+		watched, programs = watchList(units.Names, cached(programsEvery, o.platform.programs))
+		sources = append(sources, programSource{programs})
+	}
 	// Hardware health (ADR-0024): the components are applications beside the
 	// services, and what is failing is sent as their warnings.
 	var health *hosthealth.Monitor
+	onFault := func() {}
 	if o.platform.health != nil {
 		health = hosthealth.New(healthOptions(o, pusher, log))
-		apps = push.MultiAppSource(units, health)
+		sources = append(sources, health)
+		onFault = health.Poke
+	}
+
+	roles, roleLoops := hostRoles(o, units.Names)
+	if o.platform.logs != nil || o.platform.requests != nil {
+		reporter := winlive.NewReporter(func(w winlive.Warning) bool {
+			kind := "Program"
+			if slices.Contains(units.Names(), w.App) {
+				kind = "Service"
+			}
+			return pusher.SendHostEvent(o.hostEvent(push.HostEvent{Kind: kind, Name: w.App, Reason: w.Reason,
+				Message: logexporter.Redact(w.Message)}))
+		})
+		roleLoops = append(roleLoops, pushedRoles(o, roles, liveSignals{watched, onFault, reportFor(o, health, reporter.Add)})...)
+		roleLoops = append(roleLoops, reporter.Run)
+	}
+	if o.critical() {
+		delete(roles, metricset.RoleNodeExporter) // nothing reads it
+	}
+	apps := sources[0]
+	if len(sources) > 1 {
+		apps = push.MultiAppSource(sources...)
+	}
+	if o.critical() {
+		c := computerSource{src: apps, name: o.cluster}
+		if o.platform.describe != nil {
+			c.what = o.platform.describe()
+		}
+		apps = c
 	}
 	if err := pusher.SetAppSource(apps); err != nil {
 		return nil, err
 	}
 
-	roles, roleLoops := hostRoles(o, units.Names)
 	local := sensorstream.NewLocal(sensorstream.LocalOptions{
 		Node: o.cluster, Version: appVersion(), Roles: roles, Tick: o.tick,
 	})
@@ -333,6 +385,10 @@ func buildHost(o hostOptions, log logr.Logger) (*hostRuntime, error) {
 		return nil
 	})
 
+	if o.critical() {
+		// What the sensors count stays here: no collector sends it.
+		return rt, nil
+	}
 	namespaces := []string{o.namespace}
 	if o.logMetrics {
 		lo := o.logOptions()

@@ -10,6 +10,7 @@ package servicetable
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -42,18 +43,36 @@ type Service struct {
 	// starts and stops on an event; PerUser is one instance of a per-user
 	// service.
 	AutoStart, Triggered, PerUser bool
+	// Mark is the service's triageagent.dev/triage annotation: "true",
+	// "false" or empty.
+	Mark string
+	// Logs are the event log providers and logs the service claims, its
+	// triageagent.dev/logs annotation.
+	Logs []string
+}
+
+// Program is a marked application that is not a service.
+type Program struct {
+	Name string
+	Logs []string
 }
 
 // Table is the services of the computer. It implements hostunits.Bus and
 // remembers each service's process id and restarts.
 type Table struct {
 	list func(context.Context) ([]Service, error)
+	// optIn watches only the services marked "true".
+	optIn bool
+
+	// first reads the list once for App, when nothing has read it yet.
+	first sync.Once
 
 	mu       sync.RWMutex
 	pids     map[string]uint32 // app name -> running process
 	lastPID  map[string]uint32 // app name -> last running process seen
 	restarts map[string]uint64
-	display  map[string]string // display name -> app name
+	display  map[string]string   // display name -> app name
+	logs     map[string][]string // app name -> claimed providers and logs
 }
 
 var _ hostunits.Bus = (*Table)(nil)
@@ -62,6 +81,35 @@ var _ hostunits.Bus = (*Table)(nil)
 func NewTable(list func(context.Context) ([]Service, error)) *Table {
 	return &Table{list: list, pids: map[string]uint32{}, lastPID: map[string]uint32{},
 		restarts: map[string]uint64{}, display: map[string]string{}}
+}
+
+// OptIn makes the table watch only services marked for it: a Windows
+// computer has a hundred that start by themselves.
+func (t *Table) OptIn() *Table {
+	t.optIn = true
+	return t
+}
+
+// ParseMark reads an annotation's value.
+func ParseMark(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1", "yes":
+		return "true"
+	case "false", "0", "no":
+		return "false"
+	}
+	return ""
+}
+
+// ParseLogs reads a comma-separated list of providers and logs.
+func ParseLogs(v string) []string {
+	var out []string
+	for _, n := range strings.Split(v, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // AppName turns a service name into an application name: lowercase, with
@@ -93,15 +141,18 @@ func (t *Table) Units(ctx context.Context) ([]hostunits.Unit, error) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	pids, display := map[string]uint32{}, map[string]string{}
+	pids, display, logs := map[string]uint32{}, map[string]string{}, map[string][]string{}
 	out := make([]hostunits.Unit, 0, len(services))
 	for _, s := range services {
 		app := AppName(s.Name)
-		if app == "" || app == ownService || app == ownDaemon {
+		if app == "" || app == ownService || app == ownDaemon || s.Mark == "false" {
 			continue
 		}
 		if s.Display != "" {
 			display[s.Display] = app
+		}
+		if len(s.Logs) > 0 {
+			logs[app] = s.Logs
 		}
 		if s.PID != 0 {
 			if prev := t.lastPID[app]; prev != 0 && prev != s.PID {
@@ -109,7 +160,8 @@ func (t *Table) Units(ctx context.Context) ([]hostunits.Unit, error) {
 			}
 			t.lastPID[app], pids[app] = s.PID, s.PID
 		}
-		u := hostunits.Unit{Name: app + ".service", Enabled: s.AutoStart && !s.Triggered && !s.PerUser,
+		u := hostunits.Unit{Name: app + ".service", Marked: s.Mark == "true",
+			Enabled:     !t.optIn && s.AutoStart && !s.Triggered && !s.PerUser,
 			ActiveState: "active", SubState: "running"}
 		if failed(s) {
 			u.ActiveState, u.SubState = "failed", "failed"
@@ -119,7 +171,7 @@ func (t *Table) Units(ctx context.Context) ([]hostunits.Unit, error) {
 		}
 		out = append(out, u)
 	}
-	t.pids, t.display = pids, display
+	t.pids, t.display, t.logs = pids, display, logs
 	return out, nil
 }
 
@@ -137,12 +189,44 @@ func (t *Table) Changes(context.Context) (<-chan struct{}, error) { return nil, 
 // Close implements hostunits.Bus. The table outlives one watch.
 func (t *Table) Close() {}
 
-// App returns the application of the service with this display name.
+// App returns the application of the service with this display name. The
+// health check asks as the agent starts, maybe before the first poll.
 func (t *Table) App(display string) (string, bool) {
+	t.first.Do(func() {
+		t.mu.RLock()
+		read := len(t.display) > 0
+		t.mu.RUnlock()
+		if !read {
+			_, _ = t.Units(context.Background())
+		}
+	})
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	app, ok := t.display[display]
 	return app, ok
+}
+
+// Process returns the application of the service that runs as pid. A process
+// several services share names none of them.
+func (t *Table) Process(pid uint32) (app string, ok bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for name, p := range t.pids {
+		if p == pid {
+			if ok {
+				return "", false
+			}
+			app, ok = name, true
+		}
+	}
+	return app, ok
+}
+
+// Logs returns the providers and logs each service claims.
+func (t *Table) Logs() map[string][]string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return maps.Clone(t.logs)
 }
 
 // PIDs returns the process of each of the named applications that runs in a

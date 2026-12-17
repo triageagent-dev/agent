@@ -5,6 +5,11 @@ Read and run on one Mac (no root, so no system daemons were listed).
 
 ## Open
 
+- [ ] Windows: confirm the event subscription and the web trace on a real
+      machine; neither has run. Check that the events of one request share an
+      activity id, and that classic event sources carry a process id.
+- [ ] Requests of servers outside HTTP.sys (Kestrel, Node, Java).
+- [ ] Follow log files an app writes itself.
 - [ ] Windows: run the acceptance steps. The API calls (event log, drives,
       NVMe log, battery, service manager) have not run on Windows; the
       `windows` CI job runs most of them once the branch is pushed. Disk and

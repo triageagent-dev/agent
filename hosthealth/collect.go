@@ -74,11 +74,16 @@ type Thermal struct {
 // Windows event's rendered message is never read: it is localised and can
 // name a user.
 type Event struct {
-	Kind     string    `json:"kind,omitempty"`
-	Provider string    `json:"provider,omitempty"`
-	ID       int       `json:"id,omitempty"`
-	Time     time.Time `json:"time"`
-	Data     []string  `json:"data"`
+	Kind     string `json:"kind,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	ID       int    `json:"id,omitempty"`
+	// Level is the Windows level: 1 critical, 2 error, 3 warning.
+	Level int `json:"level,omitempty"`
+	// Channel is the Windows log, PID the process that wrote the event.
+	Channel string    `json:"channel,omitempty"`
+	PID     uint32    `json:"pid,omitempty"`
+	Time    time.Time `json:"time"`
+	Data    []string  `json:"data"`
 }
 
 // Collector returns one reading.

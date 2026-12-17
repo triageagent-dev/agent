@@ -86,6 +86,62 @@ contents and paths are not read into a message.
   (about 55 MB on disk). Splitting it out of the push transport is the next
   step for size.
 
+## Watched applications and live signals (Windows)
+
+A Windows computer has a hundred services; the person does not want them
+all. Nothing is watched until marked with `triageagent.dev/triage: "true"`,
+the Kubernetes annotation, as a registry value on the service's key or under
+`HKLM\SOFTWARE\triageagent.dev\Apps\<name>` for a program or application
+pool. The computer's own health is not subject to marks.
+
+Nothing about logs or requests is polled:
+
+- `EvtSubscribe` pushes the event log's critical, error and warning entries.
+  They are counted by the LOG collector Linux feeds from journald. A fault,
+  matched by provider and id, has the hardware read again after 10 seconds,
+  at most once in 5 minutes. An entry belongs to the service the Service
+  Control Manager or a crash names, else to the application that claims its
+  provider or log (`triageagent.dev/logs`), has its name, or runs as its
+  process. Paths are cut to file names and account names masked.
+- An ETW session on `Microsoft-Windows-HttpService` pushes each request of
+  the system's web server. They are counted into the histogram the request
+  collector reads from eBPF. Routes keep three path segments, numbers
+  replaced. Applications that serve HTTP themselves (Kestrel, Node, Java)
+  are not seen. The session runs only while something is marked. Event and
+  field names follow the provider's Windows 10 manifest.
+
+The collectors report a minute, and only past thresholds made for a cluster
+(10 errors). One error on a person's computer is worth telling, so each error
+and each 5xx answer of a watched application is also sent at once as a
+warning, the frame hardware findings use. Repeats are sent as one with their
+number after 5 minutes, doubling to an hour; a token bucket (20, then one a
+minute) bounds them all. One taken just as the connection is lost is not sent
+again.
+
+## Critical telemetry
+
+`--host-telemetry=critical` sends only what a prognosis is made from, for a
+fleet of computers in one workspace. The LOG, RED and USE collectors do not
+run. Errors and 5xx answers of watched applications are counted per day in
+the health history, and a day of at least 10 that is 3 times the median of the
+last 14 is a finding, reported again at each doubling. The computer is one
+virtual app (`AppEvent.Group`), its parts and watched applications the
+components, its model and system the description, the system's build the
+version, the domain `computer`; every warning is about it. Crashes and hardware
+findings go out as before. The numbers themselves are not sent: the core has
+no place for a value that is neither a metric of a service nor an event, so a
+daily summary for comparing computers needs a frame of its own.
+
+## Status of the computer
+
+A warning alone never opens an issue in the core; an app that is not ready
+does. So each check is also the state of a component, `health-check`: its note,
+the message of the app's Ready condition, has the time and the number of
+findings, and it is not ready while a finding is `Serious`. A finding counted
+from events is serious until 24 hours after the last of them: the 7 days they
+are counted over would keep an issue open for a week after one bad evening. A
+forecast and an application's errors are never serious.
+
 ## Name
 
 On Windows and macOS the program, its service and its folders are

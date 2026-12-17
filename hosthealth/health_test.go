@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,7 +157,7 @@ func TestEventFindings(t *testing.T) {
 		events("Service Control Manager", 7034, 3, "Print Spooler"),
 	)}
 	got := Analyze(testNow, s, NewHistory(), func(d string) (string, bool) { return "spooler", d == "Print Spooler" })
-	want := []string{"memory/MemoryErrorsCorrected/", "spooler/ServiceCrashes/Print Spooler",
+	want := []string{"memory/MemoryErrorsCorrected/", "service/ServiceCrashes/Print Spooler",
 		"system/ProgramCrashes/editor.exe", "system/SystemCrash/"}
 	if !slices.Equal(keys(got), want) {
 		t.Fatalf("findings = %q, want %q", keys(got), want)
@@ -168,6 +169,56 @@ func TestEventFindings(t *testing.T) {
 		if strings.Contains(f.Message, "alice") || strings.Contains(f.Key(), "alice") {
 			t.Errorf("a user's path left the machine: %q", f.Message)
 		}
+	}
+}
+
+// Every check reaches the core, also one that found nothing; a fresh crash
+// makes the computer not ready for a day, a busy app never does.
+func TestEachCheckReportsTheComputersStatus(t *testing.T) {
+	now := testNow
+	var s Snapshot
+	m := New(Options{Log: logr.Discard(), Now: func() time.Time { return now },
+		Collect: func(context.Context) (Snapshot, error) { return s, nil }})
+	check := func(ready bool, note string) {
+		t.Helper()
+		m.Check(context.Background())
+		if got := m.components[componentCheck]; got.Ready != ready || got.Note != note {
+			t.Fatalf("status = %v %q, want %v %q", got.Ready, got.Note, ready, note)
+		}
+	}
+	check(true, "checked 2026-03-20 12:00 UTC, findings: 0")
+	now = now.Add(15 * time.Minute)
+	check(true, "checked 2026-03-20 12:15 UTC, findings: 0")
+	for range 20 {
+		m.Count("demo", AppErrors)
+	}
+	s.Events = events("Service Control Manager", 7031, 3, "Print Spooler")
+	check(false, `checked 2026-03-20 12:15 UTC, findings: 2, serious: 1 (service "Print Spooler" stopped unexpectedly 3 times in the last 7 days)`)
+	now = testNow.Add(23*time.Hour + time.Minute) // the crashes were an hour before testNow
+	check(true, "checked 2026-03-21 11:01 UTC, findings: 1")
+	s.Volumes = []Volume{{ID: "C:", Size: num(100e9), Free: num(5e9)}}
+	check(false, "checked 2026-03-21 11:01 UTC, findings: 2, serious: 1 (volume C: has 5.0% free (5.0 GB))")
+}
+
+// As the agent starts, the service list may not be there yet: the finding is
+// the same one under either application.
+func TestARestartDoesNotRepeatAServiceFinding(t *testing.T) {
+	known, sent := true, 0
+	o := Options{
+		HistoryPath: filepath.Join(t.TempDir(), "health.json"),
+		Collect: func(context.Context) (Snapshot, error) {
+			return Snapshot{Events: events("Service Control Manager", 7031, 3, "Print Spooler")}, nil
+		},
+		Service: func(string) (string, bool) { return "spooler", known },
+		Send:    func(Finding) bool { sent++; return true },
+		Log:     logr.Discard(), Now: func() time.Time { return testNow },
+	}
+	New(o).Check(context.Background())
+	for _, known = range []bool{false, true} {
+		New(o).Check(context.Background())
+	}
+	if sent != 1 {
+		t.Fatalf("%d sent, want 1", sent)
 	}
 }
 
@@ -317,5 +368,78 @@ func TestAFindingSentOnALostConnectionIsSentAgain(t *testing.T) {
 	m.Check(context.Background())
 	if sent != 2 {
 		t.Fatalf("after delivery: %d sends, want 2", sent)
+	}
+}
+
+// A failing disk logs without end; the computer is not read without end.
+func TestPokesShareReadings(t *testing.T) {
+	var reads atomic.Int32
+	m := New(Options{
+		Collect: func(context.Context) (Snapshot, error) { reads.Add(1); return Snapshot{}, nil },
+		Log:     logr.Discard(),
+	})
+	m.settle, m.gap = 10*time.Millisecond, 300*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = m.Run(ctx) }()
+	for start := time.Now(); time.Since(start) < 150*time.Millisecond; time.Sleep(time.Millisecond) {
+		m.Poke()
+	}
+	if n := reads.Load(); n != 2 {
+		t.Fatalf("%d readings, want the first and one for the faults", n)
+	}
+	for deadline := time.Now().Add(2 * time.Second); reads.Load() < 3; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the faults after the reading were forgotten")
+		}
+	}
+}
+
+func TestIsFault(t *testing.T) {
+	if !IsFault(Event{Provider: "Disk", ID: 153}) || IsFault(Event{Provider: "disk", ID: 9999}) ||
+		IsFault(Event{Provider: "Service Control Manager", ID: 7000}) {
+		t.Error("a fault is a provider and one of its ids")
+	}
+}
+
+func TestAnUnusualDayOfAnApplicationIsAFinding(t *testing.T) {
+	now := testNow
+	var sent []Finding
+	m := New(Options{
+		Collect: func(context.Context) (Snapshot, error) { return Snapshot{}, nil },
+		Send:    func(f Finding) bool { sent = append(sent, f); return true },
+		Log:     logr.Discard(), Now: func() time.Time { return now },
+	})
+	day := func(errors int) {
+		for range errors {
+			m.Count("erp.client", AppErrors)
+		}
+		m.Check(context.Background())
+	}
+	for range 5 {
+		day(8)
+		now = now.Add(24 * time.Hour)
+	}
+	day(20)
+	if len(sent) != 0 {
+		t.Fatalf("sent %+v: 20 is under three usual days of 8", sent)
+	}
+	day(10)
+	if len(sent) != 1 || sent[0].Component != "erp.client" || sent[0].Reason != "AppErrorsRising" ||
+		sent[0].Message != "erp.client logged 30 errors today; a usual day has 8" {
+		t.Fatalf("sent %+v", sent)
+	}
+	day(1)
+	if len(sent) != 1 {
+		t.Fatal("one more error was reported again")
+	}
+	day(10)
+	if len(sent) != 2 {
+		t.Fatal("a doubling was not reported")
+	}
+	now = now.Add(24 * time.Hour)
+	day(9)
+	if len(sent) != 2 {
+		t.Fatal("a quiet day was reported")
 	}
 }

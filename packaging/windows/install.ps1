@@ -15,6 +15,8 @@ param(
   [string]$Tenant,
   [string]$Name,
   [string]$Key,
+  # What is sent: full, or critical for only what a prognosis is made from.
+  [ValidateSet('full', 'critical')][string]$Telemetry = 'full',
   # Address of the local page; empty turns it off. It has no sign-in.
   [string]$Ui,
   [string]$Binary = (Join-Path $PSScriptRoot 'triage-spot.exe')
@@ -53,7 +55,8 @@ if ($LASTEXITCODE -ne 0) { throw "could not protect $data" }
 
 if ($Key) { [IO.File]::WriteAllText((Join-Path $join 'enroll.key'), "$Key`n") }
 
-$arguments = @('--mode=host', "--log-file=`"$(Join-Path $data 'agent.log')`"", '--use-metrics-enabled')
+$arguments = @('--mode=host', "--log-file=`"$(Join-Path $data 'agent.log')`"", '--use-metrics-enabled',
+  '--log-metrics-enabled', '--red-metrics-enabled', "--host-telemetry=$Telemetry")
 if ($Core) {
   $arguments += "--triage-endpoint=wss://$Core/events/ws", "--target-tenant=$Tenant",
     "--join-ca-fingerprint=$Ca", "--cluster-name=$Name", "--join-state-dir=`"$join`""

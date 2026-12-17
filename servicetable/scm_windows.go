@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 // configTTL is how long a service's start type is trusted: it changes when
@@ -36,7 +39,107 @@ type manager struct {
 // New returns the table of this computer's services.
 func New() *Table {
 	m := &manager{configs: map[string]config{}}
-	return NewTable(m.list)
+	return NewTable(m.list).OptIn()
+}
+
+// MarkKey is the annotation's value name, the key Kubernetes workloads carry.
+const MarkKey = "triageagent.dev/triage"
+
+// programKey holds the marks of what is not a service: a program, or an IIS
+// application pool, one subkey each.
+const programKey = `SOFTWARE\triageagent.dev\Apps`
+
+// LogsKey names the event log providers and logs that belong to the marked
+// application, where they do not carry its name.
+const LogsKey = "triageagent.dev/logs"
+
+func mark(path string) (mark string, logs []string) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, path, registry.QUERY_VALUE)
+	if err != nil {
+		return "", nil
+	}
+	defer func() { _ = k.Close() }()
+	if s, _, err := k.GetStringValue(LogsKey); err == nil {
+		logs = ParseLogs(s)
+	}
+	if s, _, err := k.GetStringValue(MarkKey); err == nil {
+		return ParseMark(s), logs
+	}
+	if n, _, err := k.GetIntegerValue(MarkKey); err == nil {
+		return ParseMark(strconv.FormatUint(n, 10)), logs
+	}
+	return "", logs
+}
+
+const profileKey = `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList`
+
+// People lists the computer's own accounts by the names of their profile
+// folders, so they can be masked.
+func People() []string {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, profileKey, registry.ENUMERATE_SUB_KEYS)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = k.Close() }()
+	sids, err := k.ReadSubKeyNames(-1)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, sid := range sids {
+		// People's accounts, local or of a domain, and of Entra ID; the
+		// others are the system's.
+		if !strings.HasPrefix(sid, "S-1-5-21-") && !strings.HasPrefix(sid, "S-1-12-1-") {
+			continue
+		}
+		p, err := registry.OpenKey(registry.LOCAL_MACHINE, profileKey+`\`+sid, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		path, _, err := p.GetStringValue("ProfileImagePath")
+		_ = p.Close()
+		if i := strings.LastIndexByte(path, '\\'); err == nil && i >= 0 {
+			out = append(out, path[i+1:])
+		}
+	}
+	return out
+}
+
+// ProgramOf returns the application name of a running process: its file name.
+func ProgramOf(pid uint32) (string, bool) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil {
+		return "", false
+	}
+	path := windows.UTF16ToString(buf[:size])
+	return AppName(path[strings.LastIndexByte(path, '\\')+1:]), true
+}
+
+// Programs lists the marked programs and application pools, by application
+// name. A subkey without the value is marked: it was added to be watched.
+func Programs() []Program {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, programKey, registry.ENUMERATE_SUB_KEYS)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = k.Close() }()
+	names, err := k.ReadSubKeyNames(-1)
+	if err != nil {
+		return nil
+	}
+	var out []Program
+	for _, n := range names {
+		if m, logs := mark(programKey + `\` + n); m != "false" {
+			out = append(out, Program{Name: AppName(n), Logs: logs})
+		}
+	}
+	return out
 }
 
 func (m *manager) list(context.Context) ([]Service, error) {
@@ -80,6 +183,8 @@ func (m *manager) list(context.Context) ([]Service, error) {
 	for i := range out {
 		c := m.config(scm, out[i].Name)
 		out[i].AutoStart, out[i].Triggered = c.auto, c.triggered
+		// Read on every listing, so a mark takes effect without a restart.
+		out[i].Mark, out[i].Logs = mark(`SYSTEM\CurrentControlSet\Services\` + out[i].Name)
 	}
 	return out, nil
 }

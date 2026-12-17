@@ -150,6 +150,9 @@ type workloadInfo struct {
 	// core can tell one replica of several down from all of them.
 	Replicas      int64
 	ReadyReplicas int64
+	// Note is an AppSource workload's own words about its state ("" from
+	// Kubernetes).
+	Note string
 	// ImageTag is the first container's image tag in the workload's pod template
 	// ("" if there are no containers or the image carries no ":tag").
 	ImageTag string
@@ -672,12 +675,18 @@ func resolveGroupWeight(members []workloadInfo) (weight float64, ok bool) {
 func synthesizeApplication(key groupKey, members []workloadInfo) *VirtualApp {
 	readyCount := 0
 	objects := make([]ObjectStatus, 0, len(members))
-	var zeroMsgs []string
+	var zeroMsgs, notes []string
 	for _, m := range members {
+		if m.Note != "" {
+			notes = append(notes, m.Note)
+		}
 		status := "InProgress"
 		if m.Ready {
 			status = "Ready"
 			readyCount++
+		} else if m.Note != "" {
+			// A component that says what is wrong is not on its way to ready.
+			status = "Degraded"
 		} else if m.ScaledToZero {
 			zeroMsgs = append(zeroMsgs, fmt.Sprintf("%s/%s: scaled to zero (0 desired replicas)", m.Kind, m.Name))
 		}
@@ -687,13 +696,14 @@ func synthesizeApplication(key groupKey, members []workloadInfo) *VirtualApp {
 			Status:        status,
 			Replicas:      m.Replicas,
 			ReadyReplicas: m.ReadyReplicas,
+			Message:       m.Note,
 		})
 	}
 	condStatus := corev1.ConditionFalse
 	if len(members) > 0 && readyCount == len(members) {
 		condStatus = corev1.ConditionTrue
 	}
-	cond := Condition{Type: conditionReady, Status: condStatus}
+	cond := Condition{Type: conditionReady, Status: condStatus, Message: strings.Join(notes, "; ")}
 	if len(zeroMsgs) > 0 {
 		cond.Reason = "ScaledToZero"
 		cond.Message = strings.Join(zeroMsgs, "; ")

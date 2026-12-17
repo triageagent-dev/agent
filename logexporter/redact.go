@@ -28,6 +28,9 @@ var redactRules = []redactRule{
 	{regexp.MustCompile(`(?i)("?\b(?:password|passwd|pwd|secret|client[_-]?secret|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|authorization)"?\s*[:=]\s*"?)(?:(?i:bearer|basic)\s+)?[^\s",;&}]+`), "${1}" + redactPlaceholder},
 	// AWS access key IDs.
 	{regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), redactPlaceholder},
+	// The person's name in a Windows profile path. It may hold spaces, so it
+	// runs to the next backslash or the end.
+	{regexp.MustCompile(`(?i)([a-z]:\\users\\)[^\\"'\r\n]+`), "${1}" + redactPlaceholder},
 	// Email addresses.
 	{regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`), redactPlaceholder},
 }
@@ -42,3 +45,6 @@ func redactSample(s string) string {
 	}
 	return s
 }
+
+// Redact is redactSample for text that leaves the computer another way.
+func Redact(s string) string { return redactSample(s) }

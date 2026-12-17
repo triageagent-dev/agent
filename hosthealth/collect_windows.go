@@ -217,6 +217,9 @@ func busName(t uint32) string {
 
 func batteries() ([]Battery, error) {
 	paths, err := windows.CM_Get_Device_Interface_List("", &batteryInterface, windows.CM_GET_DEVICE_INTERFACE_LIST_PRESENT)
+	if errors.Is(err, windows.ERROR_NO_SUCH_DEVICE_INTERFACE) {
+		return nil, nil // a computer without a battery
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +314,7 @@ func queryEvents(q eventQuery) ([]Event, error) {
 			if err != nil {
 				continue
 			}
-			if e, err := parseEventXML(doc); err == nil {
+			if e, err := ParseEventXML(doc); err == nil {
 				out = append(out, e)
 			}
 		}

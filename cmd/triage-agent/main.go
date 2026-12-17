@@ -137,6 +137,7 @@ func main() {
 	var hostNamespace, hostUnits, hostCgroupRoot, hostHealthFile, logFile string
 	var hostHealthInterval time.Duration
 	var hostHealthCheck bool
+	var hostTelemetry string
 	var hostLogFiles namespaceList
 
 	// --mode selects what this binary process runs. "controller" (default) runs
@@ -150,6 +151,7 @@ func main() {
 	// on a plain Linux host with no Kubernetes API.
 	flag.StringVar(&hostNamespace, "host-namespace", "", "host mode: the one synthetic namespace every unit of this host reports under (default \"host\"; on Windows the computer's name, so each computer stays apart). Hosts running the same services share one value so their services merge in the core graph.")
 	flag.DurationVar(&hostHealthInterval, "host-health-interval", hosthealth.DefaultInterval, "host mode on Windows: how often the hardware and the fault events are read.")
+	flag.StringVar(&hostTelemetry, "host-telemetry", telemetryFull, "host mode: what is sent. full is everything; critical is only what a prognosis is made from: hardware findings, crashes, and an application whose day has far more errors than its usual one. Log, request and resource metrics then stay on the computer.")
 	flag.BoolVar(&hostHealthCheck, "host-health-check", false, "host mode on Windows: read the computer once, print the reading, the findings and the selected services as JSON, and exit. Nothing is sent.")
 	flag.StringVar(&hostHealthFile, "host-health-file", "", "host mode on Windows: read the health from this saved reading instead of the computer, to try the findings. They are sent marked as simulated.")
 	flag.StringVar(&logFile, "log-file", "", "append the log to this file instead of standard error (a Windows service has none).")
@@ -482,7 +484,7 @@ func main() {
 			tick:       sensorTick,
 			logMetrics: logMetricsEnabled, useMetrics: useMetricsEnabled, redMetrics: redMetricsEnabled, topology: topologyEnabled,
 			logOptions: logMetricsOptions, useOptions: useMetricsOptions, redOptions: redMetricsOptions,
-			healthInterval: hostHealthInterval, healthFile: hostHealthFile,
+			healthInterval: hostHealthInterval, healthFile: hostHealthFile, telemetry: hostTelemetry,
 			platform: newHostPlatform(),
 		}
 		if !joinStateDirSet && o.platform.joinStateDir != "" {
