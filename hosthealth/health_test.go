@@ -443,3 +443,29 @@ func TestAnUnusualDayOfAnApplicationIsAFinding(t *testing.T) {
 		t.Fatal("a quiet day was reported")
 	}
 }
+
+// Windows logs a service it ends at shutdown as one that stopped
+// unexpectedly: four restarts of a healthy computer made it degraded.
+func TestAServiceEndedByAShutdownDidNotCrash(t *testing.T) {
+	at := func(d time.Duration) time.Time { return testNow.Add(-24*time.Hour + d) }
+	stop := func(d time.Duration) Event {
+		return Event{Provider: "Service Control Manager", ID: 7031, Time: at(d), Data: []string{"OpenSSH SSH Server", "1"}}
+	}
+	shutdown := Event{Provider: "User32", ID: 1074, Time: at(0)}
+	name := func(d string) (string, bool) { return "sshd", true }
+	// The same second as the shutdown, and twice while it ran.
+	ended := []Event{stop(0), stop(8 * time.Second), stop(13 * time.Second), shutdown}
+	if got := Analyze(testNow, Snapshot{Events: ended}, NewHistory(), name); len(got) != 0 {
+		t.Fatalf("findings = %q, want none", keys(got))
+	}
+	// Without a shutdown, and long after one, the same stops are crashes.
+	for _, evs := range [][]Event{ended[:3], {stop(time.Hour), stop(2 * time.Hour), stop(3 * time.Hour), shutdown}} {
+		got := Analyze(testNow, Snapshot{Events: evs}, NewHistory(), name)
+		if !slices.Equal(keys(got), []string{"service/ServiceCrashes/OpenSSH SSH Server"}) || !got[0].Serious {
+			t.Fatalf("findings = %q", keys(got))
+		}
+	}
+	if IsFault(shutdown) {
+		t.Error("a shutdown is read as a fault")
+	}
+}

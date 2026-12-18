@@ -219,6 +219,9 @@ const (
 	KindLowMemory       = "low-memory"
 	KindProgramCrash    = "program-crash"
 	KindServiceCrash    = "service-crash"
+	// KindShutdown is the system being told to shut down or restart. It
+	// reports nothing itself.
+	KindShutdown = "shutdown"
 )
 
 var rules = map[string]eventRule{
@@ -238,7 +241,9 @@ var rules = map[string]eventRule{
 // IsFault reports whether a finding can follow from this event, so it is
 // worth reading the computer at once.
 func IsFault(e Event) bool {
-	if e.Kind != "" {
+	if k := kindOf(e); k == KindShutdown {
+		return false
+	} else if e.Kind != "" {
 		return true
 	}
 	// By provider and id, as the log is queried: a provider also logs what
@@ -259,6 +264,8 @@ func kindOf(e Event) string {
 		return KindProgramCrash
 	case "service control manager":
 		return KindServiceCrash
+	case "user32":
+		return KindShutdown
 	case "disk", "stornvme", "storahci":
 		return KindDiskError
 	case "ntfs", "microsoft-windows-ntfs":
@@ -291,6 +298,23 @@ func kindOf(e Event) string {
 // Programs and services are reported from this many failures in the window.
 const crashMin = 3
 
+// A service that Windows ends while it shuts down is logged as one that
+// stopped unexpectedly, and its recovery action starts it again only for it
+// to be ended once more. Those are not crashes: a stop this soon after the
+// system was told to shut down is left out. Both events carry whole seconds
+// and either can be first in the log, hence the second before.
+const (
+	shutdownTakes = 2 * time.Minute
+	shutdownSlack = time.Second
+)
+
+func duringShutdown(at time.Time, shutdowns []time.Time) bool {
+	return slices.ContainsFunc(shutdowns, func(s time.Time) bool {
+		d := at.Sub(s)
+		return d >= -shutdownSlack && d <= shutdownTakes
+	})
+}
+
 func analyzeEvents(now time.Time, events []Event, service ServiceName, add addFunc, serious func()) {
 	counts, last := map[eventRule]int{}, map[eventRule]time.Time{}
 	stopCodes := map[string]bool{}
@@ -300,6 +324,12 @@ func analyzeEvents(now time.Time, events []Event, service ServiceName, add addFu
 			return b
 		}
 		return a
+	}
+	var shutdowns []time.Time
+	for _, e := range events {
+		if kindOf(e) == KindShutdown {
+			shutdowns = append(shutdowns, e.Time)
+		}
 	}
 	for _, e := range events {
 		if now.Sub(e.Time) > eventWindow {
@@ -317,7 +347,7 @@ func analyzeEvents(now time.Time, events []Event, service ServiceName, add addFu
 			}
 			continue
 		case KindServiceCrash:
-			if first != "" {
+			if first != "" && !duringShutdown(e.Time, shutdowns) {
 				services[first]++
 				lastStop[first] = later(lastStop[first], e.Time)
 			}

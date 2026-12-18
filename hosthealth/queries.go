@@ -26,6 +26,9 @@ var eventQueries = []eventQuery{
 	{"System", "Microsoft-Windows-WER-SystemErrorReporting", []int{1001}},
 	{"System", "Display", []int{4101}},
 	{"System", "Service Control Manager", []int{7031, 7034}},
+	// Not a fault: when Windows was told to shut down or restart, so that
+	// what stops while it does is not counted as a crash.
+	{"System", "User32", []int{1074}},
 	{"System", "Microsoft-Windows-WindowsUpdateClient", []int{20}},
 	{"System", "Microsoft-Windows-Resource-Exhaustion-Detector", []int{2004}},
 	{"Application", "Application Error", []int{1000}},

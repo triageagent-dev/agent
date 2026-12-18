@@ -74,7 +74,7 @@ func TestEventQueriesAreReportedByARule(t *testing.T) {
 		}
 		for _, id := range q.ids {
 			kind := kindOf(Event{Provider: q.provider, ID: id})
-			if _, ok := rules[kind]; !ok && kind != KindProgramCrash && kind != KindServiceCrash {
+			if _, ok := rules[kind]; !ok && kind != KindProgramCrash && kind != KindServiceCrash && kind != KindShutdown {
 				t.Errorf("event %s %d is read and no rule reports it", q.provider, id)
 			}
 		}
