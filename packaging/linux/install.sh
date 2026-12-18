@@ -1,0 +1,68 @@
+#!/bin/sh
+# Install the Triage spot on a Linux computer as a systemd service, from the
+# unpacked kit (the program and its unit are beside this script).
+#
+#   sudo sh install.sh --core <core-host> --ca SHA256:<fp> --tenant <tenant-id> \
+#     --name <name> --key tak_<id>_<secret>
+#
+# --telemetry critical sends only what a prognosis is made from, and the
+# computer is then one computer in the core, not one application for each
+# service: a laptop. Without it every service is an application: a server.
+set -eu
+
+CORE="" CA="" TENANT="" NAME="" KEY="" TELEMETRY="full"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+
+die() { echo "install.sh: $*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--core) CORE="$2"; shift 2 ;;
+	--ca) CA="$2"; shift 2 ;;
+	--tenant) TENANT="$2"; shift 2 ;;
+	--name) NAME="$2"; shift 2 ;;
+	--key) KEY="$2"; shift 2 ;;
+	--telemetry) TELEMETRY="$2"; shift 2 ;;
+	*) die "unknown argument $1" ;;
+	esac
+done
+
+[ "$(id -u)" -eq 0 ] || die "run with sudo"
+[ -n "$CORE" ] && [ -n "$CA" ] && [ -n "$TENANT" ] && [ -n "$NAME" ] || die "--core, --ca, --tenant and --name are required"
+case "$CA" in SHA256:*) ;; *) die "--ca must be SHA256:<hex>" ;; esac
+case "$KEY" in "" | tak_*_*) ;; *) die "--key must be an agent key (tak_...)" ;; esac
+case "$TELEMETRY" in full | critical) ;; *) die "--telemetry is full or critical" ;; esac
+# Each value is one word of the service's command line.
+for v in "$CORE" "$CA" "$TENANT" "$NAME"; do
+	case "$v" in *[[:space:]]*) die "a value holds a space" ;; esac
+done
+command -v systemctl >/dev/null 2>&1 || die "systemd is required"
+[ -f "$HERE/triage-agent" ] && [ -f "$HERE/triage-agent.service" ] || die "the kit is not complete in $HERE"
+
+systemctl stop triage-agent 2>/dev/null || true
+install -m 0755 "$HERE/triage-agent" /usr/bin/triage-agent
+install -m 0644 "$HERE/triage-agent.service" /etc/systemd/system/triage-agent.service
+
+umask 077
+mkdir -p /etc/triage-agent /var/lib/triage-agent/join
+chmod 0700 /var/lib/triage-agent/join
+ENV=/etc/triage-agent/env
+[ -f "$ENV" ] && cp -p "$ENV" "$ENV.bak"
+cat >"$ENV" <<EOF
+# Written by install.sh; after an edit run: systemctl restart triage-agent
+TA_ENDPOINT=--triage-endpoint=wss://${CORE}/events/ws
+TA_TENANT=--target-tenant=${TENANT}
+TA_JOIN_CA_FINGERPRINT=--join-ca-fingerprint=${CA}
+TA_JOIN_STATE_DIR=--join-state-dir=/var/lib/triage-agent/join
+TA_CLUSTER_NAME=--cluster-name=${NAME}
+TA_COLLECTORS=--log-metrics-enabled --use-metrics-enabled
+TA_EXTRA=--host-telemetry=${TELEMETRY}
+EOF
+if [ -n "$KEY" ]; then
+	printf '%s\n' "$KEY" >/var/lib/triage-agent/join/enroll.key
+fi
+
+systemctl daemon-reload
+systemctl enable triage-agent >/dev/null 2>&1
+systemctl restart triage-agent
+echo "triage-agent is installed and started as ${NAME}. Follow it with: journalctl -u triage-agent -f"
