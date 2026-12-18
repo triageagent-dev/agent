@@ -30,7 +30,7 @@ type wire struct {
 }
 
 func (w *wire) SetApplyComputers(fn func([]byte)) { w.apply = fn }
-func (w *wire) Peers() []string {
+func (w *wire) OutboundPeers() []string {
 	if w.down {
 		return nil
 	}

@@ -18,7 +18,7 @@ import (
 const (
 	// computersEvery is how often a replica reads the computers its
 	// receiver holds and tells the others what is new.
-	computersEvery = 15 * time.Second
+	computersEvery = 5 * time.Second
 	// computersAll is how often it tells them every computer it knows, so a
 	// replica that missed a message, or started with nothing, catches up.
 	computersAll = 2 * time.Minute
@@ -30,7 +30,8 @@ const (
 type computersMesh interface {
 	SetApplyComputers(func([]byte))
 	PublishComputers([]byte) bool
-	Peers() []string
+	// OutboundPeers are the replicas a publish reaches now.
+	OutboundPeers() []string
 }
 
 // computerKeeper runs on every replica, leader or not. A receiver forgets a
@@ -121,8 +122,9 @@ func (k *computerKeeper) round(now time.Time) {
 	}
 	// A new peer, or the time for it: everything; otherwise what is new.
 	since := k.sent
-	cur := k.mesh.Peers()
-	slices.Sort(cur)
+	// Only the replicas a publish reaches count: one that was accepted but
+	// not yet dialed back would be marked told and hear nothing.
+	cur := k.mesh.OutboundPeers()
 	all := !slices.Equal(cur, k.peers) || now.Sub(k.sentAll) >= computersAll
 	if all {
 		since = time.Time{}

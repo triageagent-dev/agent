@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -231,6 +232,19 @@ func (m *Mesh) PublishComputers(payload []byte) bool {
 		}
 	}
 	return all
+}
+
+// OutboundPeers is the names of the peers this replica dialed and that
+// answered its hello: those a Publish reaches.
+func (m *Mesh) OutboundPeers() []string {
+	var out []string
+	for _, pc := range m.outbound() {
+		if name := pc.getOrigin(); name != "" {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (m *Mesh) outbound() []*peerConn {
