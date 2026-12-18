@@ -29,6 +29,9 @@ const (
 	// pokeGap is the least time between two readings a fault asks for: a
 	// failing disk logs without end.
 	pokeGap = 5 * time.Minute
+	// firstUsageAfter is how long after the start the computer is read a
+	// second time.
+	firstUsageAfter = time.Minute
 	// confirmAfter is how many retry ticks one connection must outlive
 	// before a finding sent on it counts as delivered: longer than it takes
 	// to notice a connection that died while the computer slept. Ticks, not
@@ -135,6 +138,9 @@ func (m *Monitor) Run(ctx context.Context) error {
 	defer retry.Stop()
 	var asked <-chan time.Time
 	var last time.Time // the last reading a fault asked for
+	// The processor and the network are told from two readings: the second
+	// one comes soon after the start, not a whole interval later.
+	second := time.After(firstUsageAfter)
 	for {
 		m.Check(ctx)
 		for wait := true; wait; {
@@ -143,6 +149,8 @@ func (m *Monitor) Run(ctx context.Context) error {
 				return nil
 			case <-read.C:
 				wait = false
+			case <-second:
+				second, wait = nil, false
 			case <-m.poke:
 				if asked == nil {
 					asked = time.After(max(m.settle, m.gap-time.Since(last)))
