@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"strconv"
@@ -52,6 +53,10 @@ type sensorHubOptions struct {
 	otlpClientCA                                                                     string
 	// otlpClientCASecret names the Secret that holds the agent's own client CA.
 	otlpClientCASecret string
+	// otlpCertHeader and otlpCertFrom put the receiver behind a load balancer
+	// that checks client certificates itself (otlpreceiver.ProxyCert).
+	otlpCertHeader string
+	otlpCertFrom   []netip.Prefix
 	// otlpNamespaceInScope says whether a plain namespace is inside a
 	// tenant's workspace scope (push.Pusher.WorkspaceNamespaceInScope); nil
 	// allows every namespace.
@@ -212,13 +217,25 @@ func startOTLPReceiver(mgr manager.Manager, client kubernetes.Interface, cert tl
 		}
 		setupLog.Info("otlp receiver: a client certificate without a SPIFFE URI SAN (spiffe://<domain>/ns/<namespace>/sa/<name>) is a forwarder credential: its holder may publish for any namespace")
 	}
-	tc := otlpreceiver.ServerTLS(cert, pool, len(o.otlpAllowed) > 0)
+	var proxy *otlpreceiver.ProxyCert
+	if o.otlpCertHeader != "" {
+		if pool == nil || len(o.otlpCertFrom) == 0 {
+			setupLog.Error(nil, "--otlp-client-cert-header needs a client CA (--otlp-client-ca-secret or --otlp-client-ca-file) and --otlp-client-cert-from: the header counts only from the load balancer's addresses, and the certificate in it must chain to the client CA")
+			os.Exit(1)
+		}
+		proxy = &otlpreceiver.ProxyCert{Header: strings.ToLower(o.otlpCertHeader), From: o.otlpCertFrom, Roots: pool}
+		setupLog.Info("otlp receiver: a load balancer may hand on the sender's client certificate; the receiver verifies it against the client CA", "header", proxy.Header, "from", o.otlpCertFrom)
+	}
+	// The load balancer presents no client certificate of its own, so one is
+	// optional on the connection when a header may carry it.
+	tc := otlpreceiver.ServerTLS(cert, pool, len(o.otlpAllowed) > 0 || proxy != nil)
 	r := otlpreceiver.New(otlpreceiver.Options{
-		Addr: o.otlpListen,
-		TLS:  credentials.NewTLS(tc),
-		Auth: &otlpreceiver.TokenReviewAuth{Client: client, Allowed: o.otlpAllowed, Forwarders: o.otlpForwarders},
-		Sink: hub.Ingest,
-		Log:  ctrl.Log,
+		Addr:      o.otlpListen,
+		TLS:       credentials.NewTLS(tc),
+		Auth:      &otlpreceiver.TokenReviewAuth{Client: client, Allowed: o.otlpAllowed, Forwarders: o.otlpForwarders},
+		ProxyCert: proxy,
+		Sink:      hub.Ingest,
+		Log:       ctrl.Log,
 		TenantAllowed: func(tenant string) bool {
 			return slices.Contains(o.otlpTenants, tenant)
 		},
@@ -387,6 +404,15 @@ func sensorStatusesFromNodes(nodes []sensorstream.NodeStatus) []push.SensorStatu
 }
 
 // mustParseOTLPAllowed parses --otlp-allowed-service-accounts or exits.
+func mustParseProxyFrom(v string) []netip.Prefix {
+	out, err := otlpreceiver.ParseProxyFrom(v)
+	if err != nil {
+		setupLog.Error(err, "--otlp-client-cert-from")
+		os.Exit(1)
+	}
+	return out
+}
+
 func mustParseOTLPAllowed(v string) []string {
 	out, err := otlpreceiver.ParseAllowed(v)
 	if err != nil {

@@ -160,7 +160,10 @@ type Options struct {
 	// Auth checks a bearer token. A sender whose client certificate the TLS
 	// layer verified (ClientCAs, mutual TLS) needs no token.
 	Auth Authenticator
-	Sink Sink
+	// ProxyCert, when set, takes a sender's certificate from a header a load
+	// balancer in front set (proxycert.go).
+	ProxyCert *ProxyCert
+	Sink      Sink
 	// TenantAllowed, when non-nil, says whether this agent serves a tenant a
 	// certificate names. A resource for any other tenant is refused with a
 	// reason, so a certificate cannot place data on a tenant the agent has no
@@ -447,6 +450,9 @@ func (r *Receiver) authenticate(ctx context.Context) (Principal, error) {
 			// mutual TLS: the client certificate chains to the client CA
 			return principalFromCert(ti.State.VerifiedChains[0][0])
 		}
+	}
+	if p, handled, err := r.opts.ProxyCert.principal(ctx, r.opts.now()); handled {
+		return p, err
 	}
 	md, _ := metadata.FromIncomingContext(ctx)
 	var token string

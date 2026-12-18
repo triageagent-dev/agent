@@ -233,6 +233,18 @@ spec:
             {{- with .Values.otlp.allowedServiceAccounts }}
             - --otlp-allowed-service-accounts={{ join "," . }}
             {{- end }}
+            {{- with (.Values.otlp.behindLoadBalancer | default dict) }}
+            {{- if .healthPort }}
+            - --health-addr=:{{ .healthPort | int }}
+            {{- end }}
+            {{- if .clientCertHeader }}
+            {{- if not .from }}
+            {{- fail "otlp.behindLoadBalancer.clientCertHeader needs otlp.behindLoadBalancer.from: the header counts only from the load balancer's addresses" }}
+            {{- end }}
+            - --otlp-client-cert-header={{ .clientCertHeader }}
+            - --otlp-client-cert-from={{ join "," .from }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.otlp.forwarders }}
             - --otlp-forwarders={{ join "," . }}
             {{- end }}
@@ -404,6 +416,11 @@ spec:
             - name: otlp-grpc
               containerPort: {{ include "triage-agent.otlpPort" . }}
               protocol: TCP
+            {{- with ((.Values.otlp.behindLoadBalancer | default dict).healthPort) }}
+            - name: health
+              containerPort: {{ . | int }}
+              protocol: TCP
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- if $apiOn }}

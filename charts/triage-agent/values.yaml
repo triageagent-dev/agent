@@ -165,6 +165,25 @@ otlp:
   # connect to one of them. The certificate is reissued when this changes, and
   # the <release>-sensor-ca ConfigMap carries the new one.
   extraNames: []
+  # The receiver behind a load balancer that ends the senders' TLS itself and
+  # checks their client certificates (an application load balancer with a
+  # web application firewall, for senders on the internet such as laptops).
+  # clientCertHeader is the request header in which the load balancer hands on
+  # the sender's leaf certificate, in RFC 9440 form (on Google Cloud: a
+  # custom request header set to {client_cert_leaf}). The receiver verifies
+  # that certificate against its own client CA (ownCA or clientCASecret), so
+  # the load balancer's trust store must hold the same CA. from lists the
+  # address ranges the load balancer connects from (Google Cloud:
+  # 35.191.0.0/16 and 130.211.0.0/22); the header is ignored on a connection
+  # from anywhere else. Senders that connect directly keep working as before.
+  # Not available with otlp.sensor.enabled yet.
+  behindLoadBalancer:
+    clientCertHeader: ""
+    from: []
+    # Port of a plain HTTP health endpoint (/healthz) in the controller pod,
+    # for the load balancer's health check: it cannot check the gRPC port.
+    # 0 serves none.
+    healthPort: 0
   # namespace/serviceaccount entries, or namespace/* for every account.
   allowedServiceAccounts: []
   # A token sender may publish only for its own namespace: points that claim

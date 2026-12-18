@@ -37,6 +37,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	// +kubebuilder:scaffold:imports
@@ -80,7 +81,7 @@ func main() {
 	var logExporterSampleMaxLen, logExporterMaxSamplesPerService int
 	var logExporterSampleJSONFields string
 	var namespace string
-	var metricsAddr string
+	var metricsAddr, healthAddr string
 	var syncPeriod int64
 	var enableLeaderElection bool
 	var leaderElectionID string
@@ -130,6 +131,7 @@ func main() {
 	var sensorStale time.Duration
 	var meshListen, meshService string
 	var otlpListen, otlpAllowed, otlpForwarders, otlpClientCA, otlpClientCASecret, sensorExtraNames string
+	var otlpCertHeader, otlpCertFrom string
 	var otlpMaxResources, otlpMaxPoints, otlpMaxPerSender, otlpMaxRequest, otlpMaxSeries, otlpMaxInFlight int
 	var otlpExpire time.Duration
 	var otlpTLSCert, otlpTLSKey, otlpTenantsFlag, sensorClientCert, sensorClientKey string
@@ -186,6 +188,7 @@ func main() {
 
 	flag.BoolVar(&kubernetesWatch, "kubernetes", true, "Watch the Kubernetes API. false runs the agent on what its OTLP receiver and sensors hand it and nothing else: no Namespace, Service, Ingress, workload or Event informers, no virtual apps, no owner reads, so it needs no list or watch rights on the cluster. Needs --triage-endpoint and --target-tenant: with no namespace annotation to read, every frame files under that one tenant (docs/adr/0021-otlp-only-no-kubernetes-watch.md).")
 	flag.StringVar(&namespace, "namespace", "", "Namespace the manager cache and push mode's push cache are scoped to. Empty means cluster-wide.")
+	flag.StringVar(&healthAddr, "health-addr", "", "controller: address of a plain HTTP health endpoint (/healthz, /readyz), for a load balancer's health check of the OTLP receiver. Empty serves none.")
 	flag.StringVar(&metricsAddr, "metrics-addr", "0",
 		"Address the controller-runtime metric endpoint binds to; \"0\" disables it (the default). Expose it via an authenticating proxy rather than binding to all interfaces.")
 	flag.Int64Var(&syncPeriod, "sync-period", 120, "Sync every sync-period seconds.")
@@ -255,6 +258,8 @@ func main() {
 	flag.IntVar(&otlpMaxInFlight, "otlp-max-in-flight", 0, "controller: most OTLP exports read or translated at once; a sender past it is refused before its request is read, with RESOURCE_EXHAUSTED and a retry delay, as it is while the live heap is near the Go memory limit. 0 takes twice GOMAXPROCS, at least 4.")
 	flag.DurationVar(&otlpExpire, "otlp-expire", 3*time.Minute, "controller: how long the OTLP receiver keeps a series' state (its last time, a delta total, a span route) without an export refreshing it: three export intervals of a minute.")
 	flag.StringVar(&otlpClientCASecret, "otlp-client-ca-secret", "", "controller: Secret in the pod namespace for the agent's own client CA for the OTLP receiver. The controller creates the CA on first use and trusts it for mutual TLS; issue a sender's certificate with `triage-agent otlp-cert`.")
+	flag.StringVar(&otlpCertHeader, "otlp-client-cert-header", "", "controller: request header in which a load balancer in front hands on the sender's client certificate (RFC 9440, for example x-client-cert-leaf). The receiver verifies it against the client CA. Needs --otlp-client-cert-from.")
+	flag.StringVar(&otlpCertFrom, "otlp-client-cert-from", "", "controller: comma-separated address ranges the load balancer connects from; --otlp-client-cert-header counts only on a connection from one of them.")
 	flag.StringVar(&otlpClientCA, "otlp-client-ca-file", "", "controller: PEM CA for mutual TLS on the OTLP receiver; a sender whose client certificate chains to it needs no token.")
 	// The otlp sensor role (docs/adr/0022-otlp-sensor-role.md): --mode=otlp
 	// serves the receiver above in its own pods and streams every source to
@@ -658,10 +663,19 @@ func main() {
 		// (a kubeconfig run) controller-runtime cannot infer it.
 		LeaderElectionNamespace: podNamespace(),
 		Cache:                   cacheOpts,
+		HealthProbeBindAddress:  healthAddr,
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start triage-agent")
 		os.Exit(1)
+	}
+	if healthAddr != "" {
+		for _, add := range []func(string, healthz.Checker) error{mgr.AddHealthzCheck, mgr.AddReadyzCheck} {
+			if err := add("ping", healthz.Ping); err != nil {
+				setupLog.Error(err, "health endpoint")
+				os.Exit(1)
+			}
+		}
 	}
 	// +kubebuilder:scaffold:builder
 
@@ -788,7 +802,7 @@ func main() {
 		service: sensorService, serviceAccount: sensorServiceAccount, stale: sensorStale,
 		extraNames: splitNonEmpty(sensorExtraNames),
 		meshListen: meshListen, meshService: meshService,
-		otlpListen: otlpListen, otlpAllowed: mustParseOTLPAllowed(otlpAllowed), otlpForwarders: mustParseOTLPAllowed(otlpForwarders), otlpClientCA: otlpClientCA, otlpClientCASecret: otlpClientCASecret,
+		otlpListen: otlpListen, otlpAllowed: mustParseOTLPAllowed(otlpAllowed), otlpForwarders: mustParseOTLPAllowed(otlpForwarders), otlpCertHeader: otlpCertHeader, otlpCertFrom: mustParseProxyFrom(otlpCertFrom), otlpClientCA: otlpClientCA, otlpClientCASecret: otlpClientCASecret,
 		otlpMaxResources: otlpMaxResources, otlpMaxPoints: otlpMaxPoints,
 		otlpMaxPerSender: otlpMaxPerSender, otlpMaxRequest: otlpMaxRequest, otlpMaxSeries: otlpMaxSeries,
 		otlpMaxInFlight: otlpMaxInFlight, otlpExpire: otlpExpire,
