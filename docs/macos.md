@@ -16,6 +16,11 @@ sudo sh install.sh
 sudo sh install.sh --core <core-host> --ca SHA256:<fp> --tenant <tenant-id> \
   --name <name> --key tak_<id>_<secret>
 
+# A laptop: one computer in the core, sending only hardware findings, crashes
+# and an application's unusual day
+sudo sh install.sh --telemetry critical --core <core-host> --ca SHA256:<fp> \
+  --tenant <tenant-id> --name <name> --key tak_<id>_<secret>
+
 # Remove, with its identity and history
 sudo sh uninstall.sh --purge
 ```

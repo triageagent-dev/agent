@@ -5,11 +5,14 @@
 #   sudo sh install.sh --core <core-host> --ca SHA256:<fp> --tenant <tenant-id> \
 #     --name <name> --key tak_<id>_<secret>
 #
+# --telemetry critical sends only what a prognosis is made from, and the Mac
+# is then one computer in the core, not one application for each daemon.
+#
 # On its own, to try it, with a local page at http://127.0.0.1:8088 :
 #   sudo sh install.sh
 set -eu
 
-CORE="" CA="" TENANT="" NAME="" KEY="" UI=""
+CORE="" CA="" TENANT="" NAME="" KEY="" UI="" TELEMETRY="full"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BINARY="$HERE/triage-spot"
 
@@ -23,6 +26,7 @@ while [ $# -gt 0 ]; do
 	--name) NAME="$2"; shift 2 ;;
 	--key) KEY="$2"; shift 2 ;;
 	--ui) UI="$2"; shift 2 ;;
+	--telemetry) TELEMETRY="$2"; shift 2 ;;
 	--binary) BINARY="$2"; shift 2 ;;
 	*) die "unknown argument $1" ;;
 	esac
@@ -30,6 +34,7 @@ done
 
 [ "$(id -u)" -eq 0 ] || die "run with sudo"
 [ -x "$BINARY" ] || die "no agent binary at $BINARY"
+case "$TELEMETRY" in full | critical) ;; *) die "--telemetry is full or critical" ;; esac
 if [ -n "$CORE" ]; then
 	[ -n "$CA" ] && [ -n "$TENANT" ] && [ -n "$NAME" ] || die "--core needs --ca, --tenant and --name"
 	case "$CA" in SHA256:*) ;; *) die "--ca must be SHA256:<hex>" ;; esac
@@ -69,6 +74,7 @@ fi
     <string>--mode=host</string>
     <string>--log-file=$LOG</string>
     <string>--use-metrics-enabled</string>
+    <string>--host-telemetry=$TELEMETRY</string>
 XML
 	if [ -n "$CORE" ]; then
 		for a in "--triage-endpoint=wss://$CORE/events/ws" "--target-tenant=$TENANT" \
