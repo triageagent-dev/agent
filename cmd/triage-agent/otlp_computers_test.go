@@ -77,9 +77,26 @@ func TestComputerKeeper_EveryReplicaHoldsTheSameComputers(t *testing.T) {
 	// is shut from the one that knows it, at the first round that sees it.
 	wc := &wire{peer: "a"}
 	c := newKeeper(wc)
+	c.now = clock
+	c.started.Store(now.UnixNano())
+	if c.Ready(nil) == nil {
+		t.Fatal("a replica that has heard from no other is ready at once")
+	}
 	wa.to, wa.peer = wc, "c"
 	now = now.Add(computersEvery)
 	a.round(now)
+	if err := c.Ready(nil); err != nil {
+		t.Fatalf("after a whole telling the replica is not ready: %v", err)
+	}
+	// One that never hears from another is ready after the wait.
+	lone := newKeeper(&wire{peer: "x", down: true})
+	lone.now = clock
+	lone.started.Store(now.UnixNano())
+	now = now.Add(computersWait)
+	if err := lone.Ready(nil); err != nil {
+		t.Fatalf("a replica alone is not ready after the wait: %v", err)
+	}
+	now = now.Add(-computersWait)
 	if c.table.Len() != 1 {
 		t.Fatalf("the new replica holds %d computers, want 1", c.table.Len())
 	}

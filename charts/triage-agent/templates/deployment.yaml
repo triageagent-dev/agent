@@ -457,6 +457,17 @@ spec:
               mountPath: /data/join
             {{- end }}
           {{- end }}
+          {{- with ((.Values.otlp | default dict).behindLoadBalancer | default dict).healthPort }}
+          {{- /* Ready once the replica holds the computers the others hold,
+                 so a rollout does not stop the replicas that know them
+                 before the new one does. */}}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+            failureThreshold: 3
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       {{- if or $otlpCA $joinStateVolume $uiKeySecret $apiTokens $apiTLS }}

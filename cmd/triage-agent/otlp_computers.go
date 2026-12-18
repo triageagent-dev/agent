@@ -6,7 +6,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -24,7 +27,19 @@ const (
 	computersAll = 2 * time.Minute
 	// computersPerFrame bounds one message.
 	computersPerFrame = 500
+	// computersWait is how long a replica that hears from no other waits
+	// before it counts as ready: the others may all be gone.
+	computersWait = 45 * time.Second
 )
+
+// computersMsg is what one replica tells another. All marks a telling of
+// every computer the sender knows, Last its final message: a replica that
+// has taken one whole telling knows what the others know.
+type computersMsg struct {
+	All       bool                    `json:"all,omitempty"`
+	Last      bool                    `json:"last,omitempty"`
+	Computers map[string]fleet.Report `json:"computers"`
+}
 
 // computersMesh is the part of the replica mesh the computers travel on.
 type computersMesh interface {
@@ -49,6 +64,34 @@ type computerKeeper struct {
 
 	sent, sentAll time.Time
 	peers         []string
+
+	// heard is set once a whole telling of another replica has been taken;
+	// started is when this one began.
+	heard   atomic.Bool
+	started atomic.Int64
+	now     func() time.Time
+}
+
+func (k *computerKeeper) clock() time.Time {
+	if k.now != nil {
+		return k.now()
+	}
+	return time.Now()
+}
+
+// Ready is the readiness check of a replica: nil once it holds the
+// computers the other replicas hold. Until then a rollout must not go on to
+// stop the replicas that know them, and the replica should not lead. With
+// no other replica to hear from it is ready after computersWait.
+func (k *computerKeeper) Ready(*http.Request) error {
+	if k.mesh == nil || k.heard.Load() {
+		return nil
+	}
+	start := k.started.Load()
+	if start != 0 && k.clock().Sub(time.Unix(0, start)) >= computersWait {
+		return nil
+	}
+	return errors.New("the computers the other replicas know are not received yet")
 }
 
 func (k *computerKeeper) NeedLeaderElection() bool { return false }
@@ -62,19 +105,25 @@ func (k *computerKeeper) observe() {
 }
 
 // publish sends reports in bounded messages and says whether all went out.
-func (k *computerKeeper) publish(reports map[string]fleet.Report) bool {
+// A telling of everything goes out even when it is empty, so the replica
+// that hears it knows there is nothing more to wait for.
+func (k *computerKeeper) publish(reports map[string]fleet.Report, all bool) bool {
 	keys := make([]string, 0, len(reports))
 	for ns := range reports {
 		keys = append(keys, ns)
 	}
 	slices.Sort(keys)
+	chunks := slices.Collect(slices.Chunk(keys, computersPerFrame))
+	if len(chunks) == 0 {
+		chunks = [][]string{nil}
+	}
 	ok := true
-	for chunk := range slices.Chunk(keys, computersPerFrame) {
-		part := make(map[string]fleet.Report, len(chunk))
+	for i, chunk := range chunks {
+		msg := computersMsg{All: all, Last: i == len(chunks)-1, Computers: make(map[string]fleet.Report, len(chunk))}
 		for _, ns := range chunk {
-			part[ns] = reports[ns]
+			msg.Computers[ns] = reports[ns]
 		}
-		b, err := json.Marshal(part)
+		b, err := json.Marshal(msg)
 		if err != nil {
 			k.log.Error(err, "computers: encode for the other replicas")
 			return false
@@ -88,18 +137,22 @@ func (k *computerKeeper) publish(reports map[string]fleet.Report) bool {
 
 // apply takes what another replica learned.
 func (k *computerKeeper) apply(b []byte) {
-	var reports map[string]fleet.Report
-	if err := json.Unmarshal(b, &reports); err != nil {
+	var msg computersMsg
+	if err := json.Unmarshal(b, &msg); err != nil {
 		k.log.V(1).Info("computers: a replica's message is not read", "error", err.Error())
 		return
 	}
-	k.table.Observe(reports)
+	k.table.Observe(msg.Computers)
+	if msg.All && msg.Last && !k.heard.Swap(true) {
+		k.log.Info("computers: received what another replica knows", "computers", k.table.Len())
+	}
 }
 
 func (k *computerKeeper) Start(ctx context.Context) error {
 	if k.mesh != nil {
 		k.mesh.SetApplyComputers(k.apply)
 	}
+	k.started.Store(k.clock().UnixNano())
 	tick := time.NewTicker(computersEvery)
 	defer tick.Stop()
 	for {
@@ -130,11 +183,11 @@ func (k *computerKeeper) round(now time.Time) {
 		since = time.Time{}
 	}
 	reports := k.table.Since(since)
-	if len(reports) == 0 || len(cur) == 0 {
+	if len(cur) == 0 || (len(reports) == 0 && !all) {
 		k.peers = cur
 		return
 	}
-	if k.publish(reports) {
+	if k.publish(reports, all) {
 		k.sent, k.peers = now, cur
 		if all {
 			k.sentAll = now

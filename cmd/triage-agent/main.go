@@ -833,6 +833,12 @@ func main() {
 			setupLog.Error(err, "unable to keep the computers that report")
 			os.Exit(1)
 		}
+		if healthAddr != "" {
+			if err := mgr.AddReadyzCheck("computers", keeper.Ready); err != nil {
+				setupLog.Error(err, "health endpoint: computers")
+				os.Exit(1)
+			}
+		}
 		if err := pusher.SetAppSource(otlpApps{hub: hub, computers: computers}); err != nil {
 			setupLog.Error(err, "unable to attach the OTLP app source")
 			os.Exit(1)
