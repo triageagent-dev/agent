@@ -59,6 +59,7 @@ func Native(ctx context.Context) (Snapshot, error) {
 		note("events of "+q.provider, err)
 		s.Events = append(s.Events, events...)
 	}
+	s.Load = readLoad(note)
 	return s, nil
 }
 

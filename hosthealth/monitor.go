@@ -6,6 +6,7 @@ package hosthealth
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,11 @@ type Monitor struct {
 	counts     map[string]float64
 	components map[string]push.AppEvent
 	changed    chan struct{}
+
+	// load and loadAt are the reading before this one: the processor and
+	// the network are told from the difference.
+	load   *Load
+	loadAt time.Time
 }
 
 var _ push.AppSource = (*Monitor)(nil)
@@ -171,7 +177,12 @@ func (m *Monitor) Check(ctx context.Context) {
 	m.mu.Unlock()
 	m.history.addCounts(now, counts)
 	findings := Analyze(now, s, m.history, m.opts.Service)
-	m.publish(append(Components(s), m.status(now, findings)))
+	usage := usageOf(m.load, s.Load, now.Sub(m.loadAt))
+	if s.Load != nil && (m.load == nil || usage.Over > 0) {
+		m.load, m.loadAt = s.Load, now
+	}
+	parts, elsewhere := Components(s, usage, findings)
+	m.publish(append(parts, m.status(now, findings, elsewhere)))
 
 	current := map[string]bool{}
 	m.pending = m.pending[:0]
@@ -268,8 +279,9 @@ const componentCheck = "health-check"
 const noteSerious = 3
 
 // status is the result of one check. Its note has the time, so every check
-// reaches the core, also one that found nothing.
-func (m *Monitor) status(now time.Time, findings []Finding) push.AppEvent {
+// reaches the core, also one that found nothing. It is not ready only for a
+// serious finding no part of the computer shows as its own (elsewhere).
+func (m *Monitor) status(now time.Time, findings []Finding, elsewhere int) push.AppEvent {
 	var serious []string
 	for _, f := range findings {
 		if f.Serious {
@@ -284,33 +296,88 @@ func (m *Monitor) status(now time.Time, findings []Finding) push.AppEvent {
 		}
 		note += ")"
 	}
-	return push.AppEvent{Name: componentCheck, Kind: "Health", Ready: len(serious) == 0, Note: note}
+	return push.AppEvent{Name: componentCheck, Kind: "Health", Ready: elsewhere == 0, Note: note}
 }
 
-// Components lists the hardware of a reading as applications. A component is
-// not ready only when Windows says it is failing now: a forecast does not
-// take an application down.
-func Components(s Snapshot) []push.AppEvent {
-	out := []push.AppEvent{
+// ComponentNetwork is the computer's network adapters as one part.
+const ComponentNetwork = "network"
+
+// Components lists the parts of the computer as applications, each with what
+// it measures in its own words. A part with a serious finding is not ready
+// and says the finding instead; a forecast does not take a part down.
+// elsewhere counts the serious findings that belong to none of the parts,
+// such as a crashing service.
+func Components(s Snapshot, u *Usage, findings []Finding) (parts []push.AppEvent, elsewhere int) {
+	parts = []push.AppEvent{
 		{Name: ComponentSystem, Kind: "System", Ready: true},
-		{Name: ComponentMemory, Kind: "Memory", Ready: true},
-		{Name: ComponentCPU, Kind: "CPU", Ready: true},
+		{Name: ComponentMemory, Kind: "Memory", Ready: true, Note: u.memoryNote()},
+		{Name: ComponentCPU, Kind: "CPU", Ready: true, Note: u.cpuNote()},
 		{Name: ComponentGPU, Kind: "GPU", Ready: true},
+	}
+	if s.Load != nil && s.Load.NetIn != nil {
+		parts = append(parts, push.AppEvent{Name: ComponentNetwork, Kind: "Network", Ready: true, Note: u.networkNote()})
 	}
 	for _, d := range s.Disks {
 		if removable(d) {
 			continue
 		}
-		out = append(out, push.AppEvent{Name: diskName(d), Kind: "Disk",
-			Ready: !strings.EqualFold(d.Health, "Unhealthy")})
+		parts = append(parts, push.AppEvent{Name: diskName(d), Kind: "Disk",
+			Ready: !strings.EqualFold(d.Health, "Unhealthy"), Note: diskNote(d)})
 	}
 	for _, v := range s.Volumes {
-		out = append(out, push.AppEvent{Name: volumeName(v), Kind: "Volume", Ready: true})
+		parts = append(parts, push.AppEvent{Name: volumeName(v), Kind: "Volume", Ready: true, Note: volumeNote(v)})
 	}
 	if len(s.Batteries) > 0 {
-		out = append(out, push.AppEvent{Name: ComponentBattery, Kind: "Battery", Ready: true})
+		parts = append(parts, push.AppEvent{Name: ComponentBattery, Kind: "Battery", Ready: true, Note: batteryNote(s.Batteries)})
 	}
-	return out
+	said := map[string]bool{}
+	for _, f := range findings {
+		if !f.Serious {
+			continue
+		}
+		i := slices.IndexFunc(parts, func(p push.AppEvent) bool { return p.Name == f.Component })
+		if i < 0 {
+			elsewhere++
+			continue
+		}
+		if p := &parts[i]; !said[p.Name] {
+			p.Ready, p.Note, said[p.Name] = false, f.Message, true
+		} else {
+			p.Note += "; " + f.Message
+		}
+	}
+	return parts, elsewhere
+}
+
+func diskNote(d Disk) string {
+	var words []string
+	if d.Health != "" {
+		words = append(words, strings.ToLower(d.Health))
+	}
+	if d.Wear != nil {
+		words = append(words, fmt.Sprintf("%.0f%% worn", *d.Wear))
+	}
+	if d.Temperature != nil {
+		words = append(words, fmt.Sprintf("%.0f C", *d.Temperature))
+	}
+	return strings.Join(words, ", ")
+}
+
+func volumeNote(v Volume) string {
+	p, ok := freePct(v)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("%.0f%% free (%s of %s)", p, bytesText(*v.Free), bytesText(*v.Size))
+}
+
+func batteryNote(bs []Battery) string {
+	p, ok := batteryHealthPct(bs)
+	if !ok {
+		return ""
+	}
+	note := fmt.Sprintf("holds %.0f%% of its design capacity", p)
+	return note + cycles(bs)
 }
 
 // publish replaces the component list and wakes Watch.

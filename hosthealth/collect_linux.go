@@ -54,6 +54,7 @@ func Native(ctx context.Context) (Snapshot, error) {
 		note(part, err)
 		s.Events = append(s.Events, parseJournal(out)...)
 	}
+	s.Load = readLoad(note)
 	return s, ctx.Err()
 }
 

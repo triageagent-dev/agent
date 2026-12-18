@@ -193,11 +193,83 @@ func TestEachCheckReportsTheComputersStatus(t *testing.T) {
 		m.Count("demo", AppErrors)
 	}
 	s.Events = events("Service Control Manager", 7031, 3, "Print Spooler")
-	check(false, `checked 2026-03-20 12:15 UTC, findings: 2, serious: 1 (service "Print Spooler" stopped unexpectedly 3 times in the last 7 days)`)
+	// No service list here, so the crashes are the system's own: that part
+	// says them and is not ready.
+	check(true, `checked 2026-03-20 12:15 UTC, findings: 2, serious: 1 (service "Print Spooler" stopped unexpectedly 3 times in the last 7 days)`)
+	if got := m.components[ComponentSystem]; got.Ready || got.Note != `service "Print Spooler" stopped unexpectedly 3 times in the last 7 days` {
+		t.Fatalf("system = %v %q", got.Ready, got.Note)
+	}
+	// A service that is an application of its own is not a part read here:
+	// the check carries its crashes.
+	if _, elsewhere := Components(s, nil, []Finding{{Component: "spooler", Serious: true, Message: "x"}}); elsewhere != 1 {
+		t.Fatalf("elsewhere = %d", elsewhere)
+	}
 	now = testNow.Add(23*time.Hour + time.Minute) // the crashes were an hour before testNow
 	check(true, "checked 2026-03-21 11:01 UTC, findings: 1")
 	s.Volumes = []Volume{{ID: "C:", Size: num(100e9), Free: num(5e9)}}
-	check(false, "checked 2026-03-21 11:01 UTC, findings: 2, serious: 1 (volume C: has 5.0% free (5.0 GB))")
+	// The full volume says so itself; the check is not the part at fault.
+	check(true, "checked 2026-03-21 11:01 UTC, findings: 2, serious: 1 (volume C: has 5.0% free (5.0 GB))")
+	if got := m.components["volume-c"]; got.Ready || got.Note != "volume C: has 5.0% free (5.0 GB)" {
+		t.Fatalf("volume = %v %q", got.Ready, got.Note)
+	}
+}
+
+// Each part of the computer says what it measures, and the processor and the
+// network say what happened between two checks.
+func TestPartsSayTheirFigures(t *testing.T) {
+	now := testNow
+	load := func(cpu, in, out float64) *Load {
+		return &Load{CPUSeconds: num(cpu), Cores: 4, MemoryTotal: num(16e9), MemoryUsed: num(4e9), NetIn: num(in), NetOut: num(out)}
+	}
+	s := Snapshot{Load: load(100, 1e6, 2e6),
+		Disks:     []Disk{{ID: "0", Health: "Healthy", Wear: num(3), Temperature: num(46)}},
+		Volumes:   []Volume{{ID: "C:", Size: num(100e9), Free: num(40e9)}},
+		Batteries: []Battery{{DesignCapacity: num(5000), FullCapacity: num(4000), CycleCount: num(415)}}}
+	m := New(Options{Log: logr.Discard(), Now: func() time.Time { return now },
+		Collect: func(context.Context) (Snapshot, error) { return s, nil }})
+	note := func(name string) string { t.Helper(); return m.components[name].Note }
+	m.Check(context.Background())
+	for name, want := range map[string]string{
+		"memory": "25% of 16.0 GB in use", "cpu": "", "network": "",
+		"disk0": "healthy, 3% worn, 46 C", "volume-c": "40% free (40.0 GB of 100.0 GB)",
+		"battery": "holds 80% of its design capacity after 415 charge cycles",
+	} {
+		if got := note(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	// 15 minutes later: 360 of 3600 core-seconds used, 9 MB in, 900 kB out.
+	now, s.Load = now.Add(15*time.Minute), load(460, 10e6, 2.9e6)
+	m.Check(context.Background())
+	if got, want := note("cpu"), "10% of 4 cores in use, on average over the last 15 min"; got != want {
+		t.Errorf("cpu = %q, want %q", got, want)
+	}
+	if got, want := note("network"), "received 10 kB/s and sent 1 kB/s on average over the last 15 min (9.0 MB in, 900 kB out)"; got != want {
+		t.Errorf("network = %q, want %q", got, want)
+	}
+	// A restart sets the counters back: no average is made of that.
+	now, s.Load = now.Add(15*time.Minute), load(5, 1e3, 1e3)
+	m.Check(context.Background())
+	if note("cpu") != "" || note("network") != "" {
+		t.Errorf("after a restart: cpu %q, network %q", note("cpu"), note("network"))
+	}
+}
+
+func TestLoadIsReadFromLinuxAndMacText(t *testing.T) {
+	if v, ok := procStatBusy("cpu  100 0 50 800 30 0 20 0 0 0\ncpu0 1 2 3 4\n", 100); !ok || v != 1.7 {
+		t.Errorf("busy = %v %v", v, ok)
+	}
+	total, used, ok := procMeminfo("MemTotal:       2000 kB\nMemFree:  100 kB\nMemAvailable:    500 kB\n")
+	if !ok || total != 2000*1024 || used != 1500*1024 {
+		t.Errorf("memory = %v %v %v", total, used, ok)
+	}
+	in, out, ok := procNetDev("Inter-|   Receive\n face |bytes\n    lo: 999 1 0 0 0 0 0 0 999 1 0 0 0 0 0 0\n  ens4: 5000 9 0 0 0 0 0 0 700 8 0 0 0 0 0 0\ndocker0: 50 1 0 0 0 0 0 0 50 1 0 0 0 0 0 0\n")
+	if !ok || in != 5000 || out != 700 {
+		t.Errorf("network = %v %v %v", in, out, ok)
+	}
+	if v, ok := psCPUSeconds("  0:01.50\n 12:00.00\n1-00:00:10\n   TIME\n"); !ok || v != 1.5+720+86410 {
+		t.Errorf("ps = %v %v", v, ok)
+	}
 }
 
 // As the agent starts, the service list may not be there yet: the finding is
@@ -227,7 +299,8 @@ func TestRemovableDisksAreIgnored(t *testing.T) {
 	if got := Analyze(testNow, s, NewHistory(), nil); len(got) != 0 {
 		t.Fatalf("findings = %q", keys(got))
 	}
-	for _, c := range Components(s) {
+	parts, _ := Components(s, nil, nil)
+	for _, c := range parts {
 		if c.Name == "disk1" {
 			t.Fatal("a USB disk became an application")
 		}
