@@ -193,7 +193,9 @@ const simulatedMark = "(simulated) "
 
 // healthOptions wires the health monitor to the push transport. Findings
 // made from a file keep a history of their own.
-func healthOptions(o hostOptions, pusher *push.Pusher, log logr.Logger) hosthealth.Options {
+// healthOptions wires the health monitor to the transport: send takes a
+// warning, link says whether the transport is up.
+func healthOptions(o hostOptions, send func(push.HostEvent) bool, link func() (uint64, bool), log logr.Logger) hosthealth.Options {
 	collect, history, mark := o.platform.health.collect, "health.json", ""
 	if o.healthFile != "" {
 		collect, history, mark = hosthealth.File(o.healthFile), "health-simulated.json", simulatedMark
@@ -205,9 +207,9 @@ func healthOptions(o hostOptions, pusher *push.Pusher, log logr.Logger) hostheal
 	return hosthealth.Options{
 		Collect: collect, Interval: o.healthInterval, HistoryPath: history,
 		Service: o.platform.health.service, Mark: mark, Log: log.WithName("health"),
-		Link: pusher.HostLink,
+		Link: link,
 		Send: func(f hosthealth.Finding) bool {
-			return pusher.SendHostEvent(o.hostEvent(push.HostEvent{Kind: f.Kind, Name: f.Component,
+			return send(o.hostEvent(push.HostEvent{Kind: f.Kind, Name: f.Component,
 				Reason: f.Reason, Message: mark + f.Message}))
 		},
 	}

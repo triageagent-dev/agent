@@ -13,7 +13,13 @@ import (
 )
 
 // systemBus is the Bus backed by systemd's D-Bus API (pure Go, godbus).
-type systemBus struct{ conn *dbus.Conn }
+type systemBus struct {
+	conn *dbus.Conn
+	// types remembers each unit file's Type=. Asking loads an unloaded unit,
+	// and a unit that systemd loads is a change it signals: asked at every
+	// scan, the scan would start the next one, without end.
+	types map[string]string
+}
 
 // NewBus connects to the system systemd instance.
 func NewBus(ctx context.Context) (Bus, error) {
@@ -21,7 +27,7 @@ func NewBus(ctx context.Context) (Bus, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &systemBus{conn: conn}, nil
+	return &systemBus{conn: conn, types: map[string]string{}}, nil
 }
 
 func (b *systemBus) Close() { b.conn.Close() }
@@ -49,8 +55,11 @@ func (b *systemBus) Units(ctx context.Context) ([]Unit, error) {
 		u.Enabled = f.Type == "enabled" || f.Type == "enabled-runtime"
 		// Type= is read per unit file; systemd loads an unloaded unit for the
 		// query, so a oneshot that already ran and was unloaded is known too.
-		if p, err := b.conn.GetServicePropertyContext(ctx, name, "Type"); err == nil {
+		if typ, ok := b.types[name]; ok {
+			u.Type = typ
+		} else if p, err := b.conn.GetServicePropertyContext(ctx, name, "Type"); err == nil {
 			u.Type, _ = p.Value.Value().(string)
+			b.types[name] = u.Type
 		}
 	}
 	out := make([]Unit, 0, len(byName))

@@ -34,6 +34,9 @@ var readByCollectors = map[string]bool{
 	"k8s.statefulset.ready_pods":            true,
 	"k8s.daemonset.desired_scheduled_nodes": true,
 	"k8s.daemonset.ready_nodes":             true,
+
+	// A computer's parts, exported by its spot (package fleet).
+	"triage.computer.part": true,
 }
 
 // ReadByCollectors reports whether any collector reads a metric of this name.

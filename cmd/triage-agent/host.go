@@ -109,6 +109,8 @@ type hostOptions struct {
 	// platform is what differs on this operating system; the zero value is
 	// Linux with systemd.
 	platform hostPlatform
+	// export is set when the computer reports over OTLP, not to the core.
+	export exportFlags
 }
 
 // critical is telemetry cut to what a prognosis is made from.
@@ -328,10 +330,20 @@ func buildHost(o hostOptions, log logr.Logger) (*hostRuntime, error) {
 	}
 	// Hardware health (ADR-0024): the components are applications beside the
 	// services, and what is failing is sent as their warnings.
+	// A computer that reports over OTLP hands its findings and its parts to
+	// the exporter.
+	send, link := pusher.SendHostEvent, pusher.HostLink
+	checkin, err := o.otlpExporter(log)
+	if err != nil {
+		return nil, err
+	}
+	if checkin != nil {
+		send, link = checkin.Send, checkin.Link
+	}
 	var health *hosthealth.Monitor
 	onFault := func() {}
 	if o.platform.health != nil {
-		health = hosthealth.New(healthOptions(o, pusher, log))
+		health = hosthealth.New(healthOptions(o, send, link, log))
 		sources = append(sources, health)
 		onFault = health.Poke
 	}
@@ -343,7 +355,7 @@ func buildHost(o hostOptions, log logr.Logger) (*hostRuntime, error) {
 			if slices.Contains(units.Names(), w.App) {
 				kind = "Service"
 			}
-			return pusher.SendHostEvent(o.hostEvent(push.HostEvent{Kind: kind, Name: w.App, Reason: w.Reason,
+			return send(o.hostEvent(push.HostEvent{Kind: kind, Name: w.App, Reason: w.Reason,
 				Message: logexporter.Redact(w.Message)}))
 		})
 		roleLoops = append(roleLoops, pushedRoles(o, roles, liveSignals{watched, onFault, reportFor(o, health, reporter.Add)})...)
@@ -362,6 +374,9 @@ func buildHost(o hostOptions, log logr.Logger) (*hostRuntime, error) {
 			c.what = o.platform.describe()
 		}
 		apps = c
+	}
+	if checkin != nil {
+		apps = checkin.Tap(apps)
 	}
 	if err := pusher.SetAppSource(apps); err != nil {
 		return nil, err
@@ -383,9 +398,18 @@ func buildHost(o hostOptions, log logr.Logger) (*hostRuntime, error) {
 		rt.runnables = append(rt.runnables, health.Run)
 		rt.goodbye = func(how string) {
 			health.Goodbye(how)
+			if checkin != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*goodbyeSent)
+				defer cancel()
+				_ = checkin.Report(ctx)
+				return
+			}
 			pusher.FlushApps(context.Background())
 			time.Sleep(goodbyeSent)
 		}
+	}
+	if checkin != nil {
+		rt.runnables = append(rt.runnables, checkin.Run)
 	}
 	rt.runnables = append(rt.runnables, local.Run, pusher.Start)
 	rt.runnables = append(rt.runnables, func(ctx context.Context) error {

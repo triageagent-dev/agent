@@ -7,6 +7,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/triageagent-dev/agent/fleet"
 	"github.com/triageagent-dev/agent/metricset"
 	"github.com/triageagent-dev/agent/push"
 	"github.com/triageagent-dev/agent/sensorstream"
@@ -37,6 +38,9 @@ type otlpAppHub interface {
 type otlpApps struct {
 	hub   otlpAppHub
 	every time.Duration
+	// computers remembers the computers that report their parts: a laptop
+	// that is shut stays one. Nil keeps none.
+	computers *fleet.Table
 }
 
 type otlpAppKey struct {
@@ -105,6 +109,17 @@ func (o otlpApps) current() map[otlpAppKey]push.AppEvent {
 	}
 	if len(out) == 0 {
 		serviceApps(o.hub.OTLPSources(), out)
+	}
+	if o.computers != nil {
+		for _, target := range o.hub.Targets(metricset.RoleEBPF) {
+			if set, err := o.hub.Set(metricset.RoleEBPF, target); err == nil {
+				o.computers.Observe(fleet.ReportsOf(set))
+			}
+		}
+		for _, ev := range o.computers.Parts() {
+			out[otlpAppKey{ev.Kind, ev.Namespace, ev.Name}] = ev
+		}
+		_ = o.computers.Save()
 	}
 	return out
 }

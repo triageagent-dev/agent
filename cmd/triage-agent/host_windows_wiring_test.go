@@ -149,7 +149,7 @@ func TestSimulatedFindingsAreMarked(t *testing.T) {
 		Namespaces: []string{o.namespace}}, logr.Discard())
 	seen := &frames{}
 	pusher.SetObserver(seen)
-	ho := healthOptions(o, pusher, logr.Discard())
+	ho := healthOptions(o, pusher.SendHostEvent, pusher.HostLink, logr.Discard())
 	if !strings.HasSuffix(ho.HistoryPath, "health-simulated.json") {
 		t.Errorf("history = %q: a simulation must not touch the computer's history", ho.HistoryPath)
 	}

@@ -9,11 +9,13 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/triageagent-dev/agent/agentui"
+	"github.com/triageagent-dev/agent/fleet"
 	"github.com/triageagent-dev/agent/hosthealth"
 	"github.com/triageagent-dev/agent/internal/annotationkeys"
 	"github.com/triageagent-dev/agent/logexporter"
@@ -138,6 +140,7 @@ func main() {
 	var hostHealthInterval time.Duration
 	var hostHealthCheck bool
 	var hostTelemetry string
+	var exportF exportFlags
 	var hostLogFiles namespaceList
 
 	// --mode selects what this binary process runs. "controller" (default) runs
@@ -151,6 +154,13 @@ func main() {
 	// on a plain Linux host with no Kubernetes API.
 	flag.StringVar(&hostNamespace, "host-namespace", "", "host mode: the one synthetic namespace every unit of this host reports under (default \"host\"; on Windows the computer's name, so each computer stays apart). Hosts running the same services share one value so their services merge in the core graph.")
 	flag.DurationVar(&hostHealthInterval, "host-health-interval", hosthealth.DefaultInterval, "host mode on Windows: how often the hardware and the fault events are read.")
+	flag.StringVar(&exportF.endpoint, "export-otlp-endpoint", "", "host mode: the OTLP/gRPC receiver (host:port) this computer reports to, in place of a connection to the core: its parts as the metric triage.computer.part, its findings as log records. --triage-endpoint stays empty. Needs --cluster-name or a host name: it is the computer's name and its namespace.")
+	flag.StringVar(&exportF.cert, "export-otlp-cert-file", "", "host mode with --export-otlp-endpoint: PEM client certificate the receiver knows this sender by (triage-agent otlp-cert issues one).")
+	flag.StringVar(&exportF.key, "export-otlp-key-file", "", "host mode with --export-otlp-endpoint: the key of --export-otlp-cert-file.")
+	flag.StringVar(&exportF.ca, "export-otlp-ca-file", "", "host mode with --export-otlp-endpoint: PEM CA the receiver's certificate is checked against; the system's when empty.")
+	flag.StringVar(&exportF.serverName, "export-otlp-server-name", "", "host mode with --export-otlp-endpoint: the name on the receiver's certificate when it is not the endpoint's host.")
+	flag.BoolVar(&exportF.insecure, "export-otlp-insecure", false, "host mode with --export-otlp-endpoint: send without TLS, to a receiver that authenticates nobody.")
+	flag.DurationVar(&exportF.interval, "export-otlp-interval", fleet.DefaultInterval, "host mode with --export-otlp-endpoint: how often the computer reports when nothing changed.")
 	flag.StringVar(&hostTelemetry, "host-telemetry", telemetryFull, "host mode: what is sent. full is everything; critical is only what a prognosis is made from: hardware findings, crashes, and an application whose day has far more errors than its usual one. Log, request and resource metrics then stay on the computer.")
 	flag.BoolVar(&hostHealthCheck, "host-health-check", false, "host mode on Windows: read the computer once, print the reading, the findings and the selected services as JSON, and exit. Nothing is sent.")
 	flag.StringVar(&hostHealthFile, "host-health-file", "", "host mode on Windows: read the health from this saved reading instead of the computer, to try the findings. They are sent marked as simulated.")
@@ -457,7 +467,9 @@ func main() {
 
 	// No core URL: with the TUI or the monitoring API on, run standalone, the
 	// pusher resolving apps and events for them and never dialling out.
-	standalone := triageEndpoint == "" && (uiListen != "" || apiListen != "")
+	// A computer that reports over OTLP has no core of its own: the agent
+	// whose receiver it reports to has.
+	standalone := triageEndpoint == "" && (uiListen != "" || apiListen != "" || exportF.endpoint != "")
 	if standalone && clusterName == "" {
 		clusterName = defaultStandaloneCluster()
 	}
@@ -486,6 +498,7 @@ func main() {
 			logOptions: logMetricsOptions, useOptions: useMetricsOptions, redOptions: redMetricsOptions,
 			healthInterval: hostHealthInterval, healthFile: hostHealthFile, telemetry: hostTelemetry,
 			platform: newHostPlatform(),
+			export:   exportF,
 		}
 		if !joinStateDirSet && o.platform.joinStateDir != "" {
 			o.joinStateDir = o.platform.joinStateDir
@@ -786,7 +799,18 @@ func main() {
 	})
 	if noKube && pusher != nil && hub != nil {
 		// No workloads are watched, so the OTLP services are the applications.
-		if err := pusher.SetAppSource(otlpApps{hub: hub}); err != nil {
+		// Computers that report their parts stay known while they are shut;
+		// over a restart only where the agent keeps its state in a directory.
+		statePath := ""
+		if joinSecret == "" && joinStateDir != "" {
+			statePath = filepath.Join(joinStateDir, "computers.json")
+		}
+		computers, err := fleet.NewTable(fleet.TableOptions{StatePath: statePath})
+		if err != nil {
+			setupLog.Error(err, "the computers that report are not read; starting with none")
+			computers, _ = fleet.NewTable(fleet.TableOptions{})
+		}
+		if err := pusher.SetAppSource(otlpApps{hub: hub, computers: computers}); err != nil {
 			setupLog.Error(err, "unable to attach the OTLP app source")
 			os.Exit(1)
 		}
