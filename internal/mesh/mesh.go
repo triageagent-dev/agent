@@ -40,6 +40,7 @@ const (
 	kindHello       = "hello"
 	kindNodes       = "nodes"
 	kindUI          = "ui"
+	kindComputers   = "computers"
 
 	// writeTimeout bounds one frame write to one peer.
 	writeTimeout = 10 * time.Second
@@ -77,6 +78,9 @@ type frame struct {
 	// UI is an opaque payload for the local TUI (agentui): the leader's view,
 	// which every other replica serves too.
 	UI json.RawMessage `json:"ui,omitempty"`
+	// Computers is an opaque payload: computers one replica knows of
+	// (cmd/triage-agent), which every other replica keeps too.
+	Computers json.RawMessage `json:"computers,omitempty"`
 }
 
 func encode(f *frame) ([]byte, error) { return json.Marshal(f) }
@@ -131,6 +135,8 @@ type Mesh struct {
 
 	uiMu    sync.RWMutex
 	applyUI func([]byte)
+	// applyComputers receives a peer's computers payloads; under uiMu too.
+	applyComputers func([]byte)
 }
 
 // New returns a Mesh; Start runs it.
@@ -195,6 +201,36 @@ func (m *Mesh) PublishUI(payload []byte) {
 			m.log.V(1).Info("peer queue full, ui payload dropped", "peer", pc.getOrigin())
 		}
 	}
+}
+
+// SetApplyComputers sets the function that receives the payloads a peer
+// published with PublishComputers. Safe to call after Start.
+func (m *Mesh) SetApplyComputers(fn func([]byte)) {
+	m.uiMu.Lock()
+	m.applyComputers = fn
+	m.uiMu.Unlock()
+}
+
+// PublishComputers sends payload (JSON) to every peer this replica dialed and
+// says whether every one of them took it in its queue.
+func (m *Mesh) PublishComputers(payload []byte) bool {
+	conns := m.outbound()
+	if len(conns) == 0 {
+		return true
+	}
+	b, err := encode(&frame{V: protocolVersion, Kind: kindComputers, Origin: m.cfg.Self, Computers: payload})
+	if err != nil {
+		m.log.Error(err, "encode computers payload")
+		return false
+	}
+	all := true
+	for _, pc := range conns {
+		if !pc.enqueue(b) {
+			all = false
+			m.log.V(1).Info("peer queue full, computers payload dropped", "peer", pc.getOrigin())
+		}
+	}
+	return all
 }
 
 func (m *Mesh) outbound() []*peerConn {
@@ -410,6 +446,13 @@ func (m *Mesh) runReadLoop(ctx context.Context, pc *peerConn) {
 			m.uiMu.RUnlock()
 			if fn != nil && len(f.UI) > 0 {
 				fn(f.UI)
+			}
+		case kindComputers:
+			m.uiMu.RLock()
+			fn := m.applyComputers
+			m.uiMu.RUnlock()
+			if fn != nil && len(f.Computers) > 0 {
+				fn(f.Computers)
 			}
 		case kindHello:
 			// The acceptor's reply to this replica's dial names the peer.

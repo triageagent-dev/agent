@@ -53,7 +53,10 @@ type Table struct {
 
 	mu        sync.Mutex
 	computers map[string]*Report // by namespace
-	unsaved   bool
+	// learned is when this table took each computer's present report, for
+	// Since: what to tell the other replicas.
+	learned map[string]time.Time
+	unsaved bool
 }
 
 // NewTable returns a table with the computers of its state file.
@@ -67,7 +70,7 @@ func NewTable(o TableOptions) (*Table, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	t := &Table{opts: o, computers: map[string]*Report{}}
+	t := &Table{opts: o, computers: map[string]*Report{}, learned: map[string]time.Time{}}
 	if o.StatePath != "" {
 		b, err := os.ReadFile(o.StatePath)
 		switch {
@@ -97,9 +100,24 @@ func (t *Table) Observe(reports map[string]Report) {
 	for ns, r := range reports {
 		if old := t.computers[ns]; old == nil || r.At.After(old.At) {
 			t.computers[ns] = &r
+			t.learned[ns] = t.opts.Now()
 			t.unsaved = true
 		}
 	}
+}
+
+// Since is the computers whose report this table took after since, by
+// namespace: what a replica tells the others. The zero time gives them all.
+func (t *Table) Since(since time.Time) map[string]Report {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := map[string]Report{}
+	for ns, c := range t.computers {
+		if since.IsZero() || t.learned[ns].After(since) {
+			out[ns] = *c
+		}
+	}
+	return out
 }
 
 // Parts is every part of every computer as a workload of the application
@@ -113,6 +131,7 @@ func (t *Table) Parts() []push.AppEvent {
 		quiet := now.Sub(c.At)
 		if quiet >= t.opts.Retention {
 			delete(t.computers, ns)
+			delete(t.learned, ns)
 			t.unsaved = true
 			continue
 		}

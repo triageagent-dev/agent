@@ -475,7 +475,8 @@ func main() {
 	// A computer that reports over OTLP has no core of its own: the agent
 	// whose receiver it reports to has.
 	standalone := triageEndpoint == "" && (uiListen != "" || apiListen != "" || exportF.endpoint != "")
-	if standalone && clusterName == "" {
+	// A computer that reports over OTLP is named by its own host name.
+	if standalone && clusterName == "" && exportF.endpoint == "" {
 		clusterName = defaultStandaloneCluster()
 	}
 	pushOn := triageEndpoint != "" || standalone
@@ -823,6 +824,14 @@ func main() {
 		if err != nil {
 			setupLog.Error(err, "the computers that report are not read; starting with none")
 			computers, _ = fleet.NewTable(fleet.TableOptions{})
+		}
+		keeper := &computerKeeper{hub: hub, table: computers, log: ctrl.Log.WithName("computers")}
+		if meshNet != nil {
+			keeper.mesh = meshNet
+		}
+		if err := mgr.Add(keeper); err != nil {
+			setupLog.Error(err, "unable to keep the computers that report")
+			os.Exit(1)
 		}
 		if err := pusher.SetAppSource(otlpApps{hub: hub, computers: computers}); err != nil {
 			setupLog.Error(err, "unable to attach the OTLP app source")

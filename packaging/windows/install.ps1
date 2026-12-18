@@ -4,6 +4,11 @@
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Core <core-host> `
 #     -Ca SHA256:<fingerprint> -Tenant <tenant-id> -Name <name> -Key tak_<id>_<secret>
 #
+# A laptop of a fleet reports over OTLP to a receiver instead, with the client
+# certificate it was issued (no key, no connection held to the core):
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -Otlp <host:port> `
+#     -Cert <file> -CertKey <file> [-Name <name>]
+#
 # On its own, to try it, with a local page at http://127.0.0.1:8088 :
 #   powershell -ExecutionPolicy Bypass -File install.ps1
 #
@@ -15,8 +20,12 @@ param(
   [string]$Tenant,
   [string]$Name,
   [string]$Key,
+  # OTLP receiver (host:port) and this computer's client certificate files.
+  [string]$Otlp,
+  [string]$Cert,
+  [string]$CertKey,
   # What is sent: full, or critical for only what a prognosis is made from.
-  [ValidateSet('full', 'critical')][string]$Telemetry = 'full',
+  [ValidateSet('', 'full', 'critical')][string]$Telemetry = '',
   # Address of the local page; empty turns it off. It has no sign-in.
   [string]$Ui,
   [string]$Binary = (Join-Path $PSScriptRoot 'triage-spot.exe')
@@ -30,7 +39,19 @@ $join = Join-Path $data 'join'
 $exe = Join-Path $programs 'triage-spot.exe'
 
 if (-not (Test-Path $Binary)) { throw "no agent binary at $Binary" }
-if ($Core) {
+if ($Otlp) {
+  if ($Core -or $Key) { throw '-Otlp replaces -Core and -Key' }
+  if (-not $Cert -or -not $CertKey -or -not (Test-Path $Cert) -or -not (Test-Path $CertKey)) {
+    throw '-Otlp needs -Cert and -CertKey, the files of this computer''s client certificate'
+  }
+  if ($Otlp -notlike '*:*') { throw '-Otlp is <host>:<port>' }
+  # Over OTLP a computer reports its parts, which is what critical sends.
+  if ($Telemetry -and $Telemetry -ne 'critical') { throw '-Otlp sends critical telemetry only' }
+  $Telemetry = 'critical'
+}
+if (-not $Telemetry) { $Telemetry = 'full' }
+if ($Otlp) {
+} elseif ($Core) {
   if (-not $Ca -or -not $Tenant -or -not $Name) { throw '-Core needs -Ca, -Tenant and -Name' }
   if ($Ca -notlike 'SHA256:*') { throw '-Ca must be SHA256:<hex>' }
   if ($Key -and $Key -notlike 'tak_*_*') { throw '-Key must be an agent key (tak_...)' }
@@ -53,6 +74,13 @@ Copy-Item -Force -Path $Binary -Destination $exe
 & icacls.exe $data /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "could not protect $data" }
 
+if ($Otlp) {
+  $otlpDir = Join-Path $data 'otlp'
+  New-Item -ItemType Directory -Force -Path $otlpDir | Out-Null
+  Copy-Item -Force -Path $Cert -Destination (Join-Path $otlpDir 'tls.crt')
+  Copy-Item -Force -Path $CertKey -Destination (Join-Path $otlpDir 'tls.key')
+  Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $join 'enroll.key')
+}
 if ($Key) { [IO.File]::WriteAllText((Join-Path $join 'enroll.key'), "$Key`n") }
 
 $arguments = @('--mode=host', "--log-file=`"$(Join-Path $data 'agent.log')`"", '--use-metrics-enabled',
@@ -60,6 +88,11 @@ $arguments = @('--mode=host', "--log-file=`"$(Join-Path $data 'agent.log')`"", '
 if ($Core) {
   $arguments += "--triage-endpoint=wss://$Core/events/ws", "--target-tenant=$Tenant",
     "--join-ca-fingerprint=$Ca", "--cluster-name=$Name", "--join-state-dir=`"$join`""
+}
+if ($Otlp) {
+  $arguments += "--export-otlp-endpoint=$Otlp", "--export-otlp-cert-file=`"$(Join-Path $otlpDir 'tls.crt')`"",
+    "--export-otlp-key-file=`"$(Join-Path $otlpDir 'tls.key')`"", "--join-state-dir=`"$join`""
+  if ($Name) { $arguments += "--cluster-name=$Name" }
 }
 if ($Ui) { $arguments += "--ui-listen=$Ui" }
 

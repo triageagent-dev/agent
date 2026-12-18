@@ -5,6 +5,10 @@
 #   sudo sh install.sh --core <core-host> --ca SHA256:<fp> --tenant <tenant-id> \
 #     --name <name> --key tak_<id>_<secret>
 #
+# A laptop of a fleet reports over OTLP to a receiver instead, with the client
+# certificate it was issued (no key, no connection held to the core):
+#   sudo sh install.sh --otlp <host:port> --cert <file> --cert-key <file> [--name <name>]
+#
 # --telemetry critical sends only what a prognosis is made from, and the Mac
 # is then one computer in the core, not one application for each daemon.
 #
@@ -12,7 +16,7 @@
 #   sudo sh install.sh
 set -eu
 
-CORE="" CA="" TENANT="" NAME="" KEY="" UI="" TELEMETRY="full"
+CORE="" CA="" TENANT="" NAME="" KEY="" UI="" TELEMETRY="" OTLP="" CERT="" CERTKEY=""
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BINARY="$HERE/triage-spot"
 
@@ -27,6 +31,9 @@ while [ $# -gt 0 ]; do
 	--key) KEY="$2"; shift 2 ;;
 	--ui) UI="$2"; shift 2 ;;
 	--telemetry) TELEMETRY="$2"; shift 2 ;;
+	--otlp) OTLP="$2"; shift 2 ;;
+	--cert) CERT="$2"; shift 2 ;;
+	--cert-key) CERTKEY="$2"; shift 2 ;;
 	--binary) BINARY="$2"; shift 2 ;;
 	*) die "unknown argument $1" ;;
 	esac
@@ -34,8 +41,19 @@ done
 
 [ "$(id -u)" -eq 0 ] || die "run with sudo"
 [ -x "$BINARY" ] || die "no agent binary at $BINARY"
+if [ -n "$OTLP" ]; then
+	[ -z "$CORE" ] && [ -z "$KEY" ] || die "--otlp replaces --core and --key"
+	[ -f "$CERT" ] && [ -f "$CERTKEY" ] || die "--otlp needs --cert and --cert-key, the files of this computer's client certificate"
+	case "$OTLP" in *:*) ;; *) die "--otlp is <host>:<port>" ;; esac
+	# Over OTLP a computer reports its parts, which is what critical sends.
+	[ -z "$TELEMETRY" ] || [ "$TELEMETRY" = critical ] || die "--otlp sends critical telemetry only"
+	TELEMETRY=critical
+fi
+[ -n "$TELEMETRY" ] || TELEMETRY=full
 case "$TELEMETRY" in full | critical) ;; *) die "--telemetry is full or critical" ;; esac
-if [ -n "$CORE" ]; then
+if [ -n "$OTLP" ]; then
+	:
+elif [ -n "$CORE" ]; then
 	[ -n "$CA" ] && [ -n "$TENANT" ] && [ -n "$NAME" ] || die "--core needs --ca, --tenant and --name"
 	case "$CA" in SHA256:*) ;; *) die "--ca must be SHA256:<hex>" ;; esac
 	case "$KEY" in "" | tak_*_*) ;; *) die "--key must be an agent key (tak_...)" ;; esac
@@ -43,7 +61,7 @@ elif [ -z "$UI" ]; then
 	UI="127.0.0.1:8088"
 fi
 # Each value becomes one XML element of the daemon's property list.
-for v in "$CORE" "$CA" "$TENANT" "$NAME" "$UI"; do
+for v in "$CORE" "$CA" "$TENANT" "$NAME" "$UI" "$OTLP"; do
 	case "$v" in *[\<\>\&\ ]*) die "a value holds a space or one of < > &" ;; esac
 done
 
@@ -57,6 +75,12 @@ launchctl bootout "system/$LABEL" 2>/dev/null || true
 install -d -m 0755 /usr/local/bin
 install -m 0755 "$BINARY" "$BIN"
 install -d -m 0700 "$STATE" "$STATE/join"
+if [ -n "$OTLP" ]; then
+	install -d -m 0700 "$STATE/otlp"
+	install -m 0600 "$CERT" "$STATE/otlp/tls.crt"
+	install -m 0600 "$CERTKEY" "$STATE/otlp/tls.key"
+	rm -f "$STATE/join/enroll.key"
+fi
 if [ -n "$KEY" ]; then
 	(umask 077 && printf '%s\n' "$KEY" >"$STATE/join/enroll.key")
 fi
@@ -81,6 +105,13 @@ XML
 			"--join-ca-fingerprint=$CA" "--cluster-name=$NAME"; do
 			echo "    <string>$a</string>"
 		done
+	fi
+	if [ -n "$OTLP" ]; then
+		echo "    <string>--export-otlp-endpoint=$OTLP</string>"
+		echo "    <string>--export-otlp-cert-file=$STATE/otlp/tls.crt</string>"
+		echo "    <string>--export-otlp-key-file=$STATE/otlp/tls.key</string>"
+		echo "    <string>--join-state-dir=$STATE/join</string>"
+		[ -z "$NAME" ] || echo "    <string>--cluster-name=$NAME</string>"
 	fi
 	[ -z "$UI" ] || echo "    <string>--ui-listen=$UI</string>"
 	cat <<XML
