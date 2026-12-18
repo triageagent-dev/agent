@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -236,6 +237,7 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 			case svc.Interrogate:
 				status <- c.CurrentStatus
 			case svc.Stop, svc.Shutdown:
+				shuttingDown.Store(c.Cmd == svc.Shutdown)
 				status <- svc.Status{State: svc.StopPending}
 				h.cancel()
 				<-h.exited
@@ -282,4 +284,15 @@ func stayOutOfTheWay() {
 	}
 	runtime.GOMAXPROCS(min(2, runtime.NumCPU()))
 	debug.SetGCPercent(50)
+}
+
+// shuttingDown is set when the service manager stops the spot for a shutdown.
+var shuttingDown atomic.Bool
+
+// howStopped is what the service manager said.
+func howStopped() string {
+	if shuttingDown.Load() {
+		return hosthealth.LeftShutdown
+	}
+	return hosthealth.LeftStopped
 }

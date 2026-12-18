@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"time"
 )
 
 // userHZ is the unit of /proc/stat: 100 on every Linux the agent runs on.
@@ -32,4 +33,14 @@ func readLoad(note func(string, error)) *Load {
 		note("network counters", errors.New("no adapter"))
 	}
 	return l
+}
+
+// bootTime reads when the kernel started.
+func bootTime(note func(string, error)) *time.Time {
+	b, err := os.ReadFile("/proc/stat")
+	note("start time", err)
+	if t, ok := procStatBoot(string(b)); ok {
+		return &t
+	}
+	return nil
 }

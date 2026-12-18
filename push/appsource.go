@@ -174,3 +174,11 @@ func (m multiAppSource) Watch(ctx context.Context, emit func(AppEvent)) error {
 	wg.Wait()
 	return nil
 }
+
+// FlushApps sends what the source changed now, without the wait that joins
+// a burst of changes: a spot that stops has no time for it.
+func (p *Pusher) FlushApps(ctx context.Context) {
+	if p != nil && p.vapps != nil {
+		p.vapps.recomputeNow(ctx)
+	}
+}

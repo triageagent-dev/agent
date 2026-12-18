@@ -55,6 +55,7 @@ func Native(ctx context.Context) (Snapshot, error) {
 		s.Events = append(s.Events, parseJournal(out)...)
 	}
 	s.Load = readLoad(note)
+	s.Boot = bootTime(note)
 	return s, ctx.Err()
 }
 

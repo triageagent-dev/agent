@@ -60,6 +60,7 @@ func Native(ctx context.Context) (Snapshot, error) {
 		s.Events = append(s.Events, macReports(os.DirFS(dir))...)
 	}
 	s.Load = readLoad(ctx, note)
+	s.Boot = bootTime(note)
 	return s, ctx.Err()
 }
 

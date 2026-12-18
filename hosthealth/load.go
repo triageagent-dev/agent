@@ -236,3 +236,15 @@ func psCPUSeconds(out string) (float64, bool) {
 	}
 	return sum, n > 0
 }
+
+// procStatBoot reads the kernel's start from /proc/stat: "btime <seconds>".
+func procStatBoot(text string) (time.Time, bool) {
+	for _, line := range strings.Split(text, "\n") {
+		if rest, ok := strings.CutPrefix(line, "btime "); ok {
+			if sec, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64); err == nil && sec > 0 {
+				return time.Unix(sec, 0), true
+			}
+		}
+	}
+	return time.Time{}, false
+}

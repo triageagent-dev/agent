@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os/exec"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -79,4 +80,15 @@ func interfaceBytes() (in, out float64, err error) {
 		return 0, 0, errors.New("no adapter")
 	}
 	return in, out, nil
+}
+
+// bootTime reads when the kernel started.
+func bootTime(note func(string, error)) *time.Time {
+	tv, err := unix.SysctlTimeval("kern.boottime")
+	note("start time", err)
+	if err != nil || tv.Sec == 0 {
+		return nil
+	}
+	t := time.Unix(int64(tv.Sec), int64(tv.Usec)*1000)
+	return &t
 }

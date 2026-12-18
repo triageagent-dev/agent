@@ -29,6 +29,8 @@ type Snapshot struct {
 	Thermal   []Thermal `json:"thermal"`
 	// Events are the fault events of the last seven days.
 	Events []Event `json:"events"`
+	// Boot is when the system started; nil when it was not read.
+	Boot *time.Time `json:"boot,omitempty"`
 	// Load is how busy the computer is; nil when it was not read.
 	Load *Load `json:"load,omitempty"`
 	// Errors names the parts that could not be read. A part that fails does

@@ -89,6 +89,13 @@ type Monitor struct {
 	// the network are told from the difference.
 	load   *Load
 	loadAt time.Time
+
+	// began is set by the first reading. beatAt is the last beat, downSince
+	// when the core was lost, boot when the system started.
+	began                   bool
+	beatAt, downSince, boot time.Time
+	// emitted is signalled each time Watch has handed over what changed.
+	emitted chan struct{}
 }
 
 var _ push.AppSource = (*Monitor)(nil)
@@ -106,7 +113,7 @@ func New(o Options) *Monitor {
 		o.Log.Error(err, "the health history is unreadable; starting a new one")
 	}
 	return &Monitor{opts: o, history: h, components: map[string]push.AppEvent{},
-		inflight: map[string]inflight{}, changed: make(chan struct{}, 1), poke: make(chan struct{}, 1),
+		inflight: map[string]inflight{}, changed: make(chan struct{}, 1), poke: make(chan struct{}, 1), emitted: make(chan struct{}, 1),
 		settle: pokeSettle, gap: pokeGap}
 }
 
@@ -158,6 +165,8 @@ func (m *Monitor) Run(ctx context.Context) error {
 			case <-asked:
 				asked, last, wait = nil, time.Now(), false
 			case <-retry.C:
+				// A computer that woke is read at once: its note says so.
+				wait = !m.beat()
 				m.confirm()
 				m.flush()
 			}
@@ -178,6 +187,7 @@ func (m *Monitor) Check(ctx context.Context) {
 		m.opts.Log.V(1).Info("some parts of the computer could not be read", "errors", strings.Join(s.Errors, "; "))
 	}
 	now := m.opts.Now()
+	m.begin(now.Round(0), s)
 	m.history.Record(now, s)
 	m.mu.Lock()
 	counts := m.counts
@@ -190,6 +200,7 @@ func (m *Monitor) Check(ctx context.Context) {
 		m.load, m.loadAt = s.Load, now
 	}
 	parts, elsewhere := Components(s, usage, findings)
+	findings = m.presence(now, s, parts, findings)
 	m.publish(append(parts, m.status(now, findings, elsewhere)))
 
 	current := map[string]bool{}
@@ -425,6 +436,10 @@ func (m *Monitor) Watch(ctx context.Context, emit func(push.AppEvent)) error {
 				sent[c.Name] = c
 				emit(c)
 			}
+		}
+		select {
+		case m.emitted <- struct{}{}:
+		default:
 		}
 		select {
 		case <-ctx.Done():

@@ -341,6 +341,8 @@ func TestMonitorReportsOnceADayAndOnANewLevel(t *testing.T) {
 	}
 	now = now.Add(time.Hour)
 	check(1, "same level an hour later")
+	m.beat() // it ran until now
+	m.save()
 	m = New(o)
 	check(1, "after a restart")
 	free = 4
@@ -540,5 +542,107 @@ func TestAServiceEndedByAShutdownDidNotCrash(t *testing.T) {
 	}
 	if IsFault(shutdown) {
 		t.Error("a shutdown is read as a fault")
+	}
+}
+
+// The spot says why the computer was not heard from: what it noted when it
+// stopped, when the system started and what the system's log has decide it.
+func TestAReturnSaysWhyTheComputerWasAway(t *testing.T) {
+	seen := testNow
+	back := seen.Add(14 * time.Hour)
+	shutdown := []Event{{Kind: KindShutdown, Time: seen.Add(-time.Minute)}}
+	for _, c := range []struct {
+		name, how string
+		boot      time.Time
+		events    []Event
+		want      string
+	}{
+		{"told of the shutdown", LeftShutdown, time.Time{}, nil, WhyShutDown},
+		{"stopped, then the system started", LeftUnknown, back.Add(-time.Minute), nil, WhyShutDown},
+		{"not told, the log has the shutdown", "", time.Time{}, shutdown, WhyShutDown},
+		{"not told, the system started", "", back.Add(-time.Minute), nil, WhyPowerLost},
+		{"stopped, the system stayed up", LeftStopped, seen.Add(-time.Hour), nil, WhySpotStopped},
+		{"not told, the system stayed up", "", seen.Add(-time.Hour), nil, WhySpotDied},
+	} {
+		a := returned(seen, c.how, back, c.boot, c.events)
+		if a == nil || a.Why != c.want {
+			t.Errorf("%s: %+v, want %s", c.name, a, c.want)
+		}
+	}
+	if a := returned(seen, "", seen.Add(2*time.Minute), time.Time{}, nil); a != nil {
+		t.Errorf("a restart of the spot was told as an absence: %+v", a)
+	}
+}
+
+// A computer that slept is told by the gap between two beats, a core that
+// could not be reached by the link, and a stop by the note it leaves.
+func TestTheSpotNotesSleepLostCoreAndItsStop(t *testing.T) {
+	now := testNow
+	up := true
+	var sent []Finding
+	boot := testNow.Add(-48 * time.Hour)
+	o := Options{
+		Collect:     func(context.Context) (Snapshot, error) { return Snapshot{Boot: &boot}, nil },
+		HistoryPath: filepath.Join(t.TempDir(), "health.json"),
+		Send:        func(f Finding) bool { sent = append(sent, f); return true },
+		Link:        func() (uint64, bool) { return 1, up },
+		Log:         logr.Discard(), Now: func() time.Time { return now },
+	}
+	m := New(o)
+	system := func() string {
+		t.Helper()
+		m.Check(context.Background())
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.components[ComponentSystem].Note
+	}
+	if got, want := system(), "up since "+boot.Format(stamp); got != want {
+		t.Fatalf("system note = %q, want %q", got, want)
+	}
+	now = now.Add(30 * time.Second)
+	if m.beat() {
+		t.Fatal("a beat in time found an absence")
+	}
+	now = now.Add(8 * time.Hour)
+	if !m.beat() {
+		t.Fatal("eight hours between two beats is not told")
+	}
+	if got := system(); !strings.Contains(got, "before that the computer was asleep from") {
+		t.Fatalf("system note after sleep = %q", got)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("sleep was reported as a finding: %+v", sent)
+	}
+
+	up = false
+	now = now.Add(30 * time.Second)
+	m.beat()
+	now = now.Add(20 * time.Minute)
+	m.beatAt = now.Add(-30 * time.Second) // it ran all the while
+	up = true
+	if !m.beat() {
+		t.Fatal("twenty minutes without the core is not told")
+	}
+	system()
+	if len(sent) != 1 || sent[0].Reason != "SpotCouldNotConnect" {
+		t.Fatalf("sent = %+v, want one SpotCouldNotConnect", sent)
+	}
+
+	go func() { _ = m.Watch(t.Context(), func(push.AppEvent) {}) }()
+	m.Goodbye(LeftShutdown)
+	m.mu.Lock()
+	note := m.components[ComponentSystem].Note
+	m.mu.Unlock()
+	if want := "shut down at " + now.UTC().Format(stamp); note != want {
+		t.Fatalf("goodbye note = %q, want %q", note, want)
+	}
+	m.save()
+	now = now.Add(10 * time.Hour)
+	m = New(o)
+	if got := system(); !strings.Contains(got, "before that the computer was shut down from") {
+		t.Fatalf("system note after the return = %q", got)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("a shutdown was reported as a finding: %+v", sent)
 	}
 }

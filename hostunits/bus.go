@@ -108,3 +108,20 @@ func (b *systemBus) Changes(ctx context.Context) (<-chan struct{}, error) {
 	}()
 	return out, nil
 }
+
+// SystemState asks systemd what the system is doing: "running", "degraded",
+// "stopping" and so on. A spot that is stopped cannot ask through a child
+// process: systemd ends every process of the unit at once.
+func SystemState(ctx context.Context) (string, error) {
+	conn, err := dbus.NewWithContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	p, err := conn.SystemStateContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	state, _ := p.Value.Value().(string)
+	return state, nil
+}

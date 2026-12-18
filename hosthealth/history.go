@@ -34,6 +34,8 @@ const (
 type History struct {
 	Days map[string]map[string]float64 `json:"days"`
 	Sent map[string]Sent               `json:"sent"`
+	// Presence is when the spot last ran and why it was last away.
+	Presence Presence `json:"presence"`
 }
 
 // Sent is the last report of one finding: the worst level reported and when.

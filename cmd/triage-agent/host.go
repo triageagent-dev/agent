@@ -243,6 +243,9 @@ type hostRuntime struct {
 	// transport, the sensor_state loop and the enabled collectors. Each is
 	// started on its own goroutine and ends with the context.
 	runnables []func(context.Context) error
+	// goodbye tells the core how the spot stops; nil when nothing reads the
+	// computer.
+	goodbye func(how string)
 }
 
 // hostRoles returns the sensor roles the host runs in-process, by role name.
@@ -378,6 +381,11 @@ func buildHost(o hostOptions, log logr.Logger) (*hostRuntime, error) {
 	rt.runnables = append(rt.runnables, roleLoops...)
 	if health != nil {
 		rt.runnables = append(rt.runnables, health.Run)
+		rt.goodbye = func(how string) {
+			health.Goodbye(how)
+			pusher.FlushApps(context.Background())
+			time.Sleep(goodbyeSent)
+		}
 	}
 	rt.runnables = append(rt.runnables, local.Run, pusher.Start)
 	rt.runnables = append(rt.runnables, func(ctx context.Context) error {
@@ -435,6 +443,10 @@ func hostSensorStatusLoop(ctx context.Context, nodes func() []sensorstream.NodeS
 	}
 }
 
+// goodbyeSent is how long the last note is given to leave. Windows gives a
+// service about five seconds to stop at shutdown.
+const goodbyeSent = time.Second
+
 // runHost runs host mode until a signal, or the service manager's stop, and
 // returns the process exit code.
 func runHost(o hostOptions) int {
@@ -460,10 +472,23 @@ func runHostUntil(ctx context.Context, o hostOptions) int {
 	setupLog.Info("host mode enabled", "endpoint", o.endpoint, "cluster", o.cluster, "tenant", o.tenant,
 		"namespaces", []string{o.namespace}, "units", o.units, "cgroupRoot", o.cgroupRoot)
 
-	g, gctx := errgroup.WithContext(ctx)
+	// The loops outlive ctx by the moment it takes to say how the spot stops.
+	running, stop := context.WithCancel(context.Background())
+	defer stop()
+	g, gctx := errgroup.WithContext(running)
 	for _, run := range rt.runnables {
 		g.Go(func() error { return run(gctx) })
 	}
+	go func() {
+		select {
+		case <-ctx.Done():
+			if rt.goodbye != nil {
+				rt.goodbye(howStopped())
+			}
+			stop()
+		case <-gctx.Done():
+		}
+	}()
 	if err := g.Wait(); err != nil {
 		setupLog.Error(err, "host mode exited")
 		return 1

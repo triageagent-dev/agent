@@ -6,6 +6,7 @@ package hosthealth
 import (
 	"errors"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -90,4 +91,11 @@ func adapterBytes() (in, out float64, err error) {
 		return 0, 0, errors.New("no adapter")
 	}
 	return in, out, nil
+}
+
+// bootTime is now less the time Windows has been up. Windows that starts
+// fast keeps counting over a shutdown; the log tells those.
+func bootTime() *time.Time {
+	t := time.Now().Add(-windows.DurationSinceBoot())
+	return &t
 }
