@@ -42,6 +42,10 @@ type ExporterOptions struct {
 	// (the system's when empty); ServerName the name on that certificate
 	// when it is not the endpoint's host.
 	CertFile, KeyFile, CAFile, ServerName string
+	// TokenFile holds the token of the computer's fleet. A computer with no
+	// certificate in CertFile yet sends it to the receiver once and is
+	// given one (enroll.go).
+	TokenFile string
 	// Insecure sends without TLS, to a receiver that authenticates nobody.
 	Insecure bool
 	// Host is the computer's name; SpotVersion the spot's version.
@@ -91,9 +95,13 @@ func NewExporter(o ExporterOptions) (*Exporter, error) {
 		// restart.
 		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			c, err := tls.LoadX509KeyPair(o.CertFile, o.KeyFile)
+			if err != nil && o.TokenFile != "" {
+				// Not enrolled yet: the enrolment call goes without one.
+				return &tls.Certificate{}, nil
+			}
 			return &c, err
 		}
-		if _, err := tls.LoadX509KeyPair(o.CertFile, o.KeyFile); err != nil {
+		if _, err := tls.LoadX509KeyPair(o.CertFile, o.KeyFile); err != nil && o.TokenFile == "" {
 			return nil, err
 		}
 	}
@@ -151,12 +159,18 @@ func (e *Exporter) report() Report {
 
 // export opens a connection, runs call on it and closes it.
 func (e *Exporter) export(ctx context.Context, call func(context.Context, *grpc.ClientConn) error) error {
+	var err error
+	if e.opts.TokenFile != "" && !e.enrolled() {
+		err = e.enroll(ctx)
+	}
 	ctx, cancel := context.WithTimeout(ctx, exportTimeout)
 	defer cancel()
-	conn, err := grpc.NewClient(e.opts.Endpoint, grpc.WithTransportCredentials(e.creds))
 	if err == nil {
-		defer conn.Close()
-		err = call(ctx, conn)
+		var conn *grpc.ClientConn
+		if conn, err = grpc.NewClient(e.opts.Endpoint, grpc.WithTransportCredentials(e.creds)); err == nil {
+			defer conn.Close()
+			err = call(ctx, conn)
+		}
 	}
 	e.mu.Lock()
 	e.up = err == nil

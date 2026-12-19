@@ -6,8 +6,10 @@
 #
 # A laptop of a fleet reports over OTLP to a receiver instead, with the client
 # certificate it was issued (no key, no connection held to the core):
-#   powershell -ExecutionPolicy Bypass -File install.ps1 -Otlp <host:port> `
-#     -Cert <file> -CertKey <file> [-Name <name>]
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -Otlp <host:port> -Token <token> [-Name <name>]
+# The same command installs every laptop: it carries the fleet's token, and the
+# laptop gets its own certificate from the receiver. Or, with a certificate
+# issued for this laptop: -Otlp <host:port> -Cert <file> -CertKey <file>
 #
 # On its own, to try it, with a local page at http://127.0.0.1:8088 :
 #   powershell -ExecutionPolicy Bypass -File install.ps1
@@ -24,6 +26,7 @@ param(
   [string]$Otlp,
   [string]$Cert,
   [string]$CertKey,
+  [string]$Token,
   # What is sent: full, or critical for only what a prognosis is made from.
   [ValidateSet('', 'full', 'critical')][string]$Telemetry = '',
   # Address of the local page; empty turns it off. It has no sign-in.
@@ -41,8 +44,8 @@ $exe = Join-Path $programs 'triage-spot.exe'
 if (-not (Test-Path $Binary)) { throw "no agent binary at $Binary" }
 if ($Otlp) {
   if ($Core -or $Key) { throw '-Otlp replaces -Core and -Key' }
-  if (-not $Cert -or -not $CertKey -or -not (Test-Path $Cert) -or -not (Test-Path $CertKey)) {
-    throw '-Otlp needs -Cert and -CertKey, the files of this computer''s client certificate'
+  if (-not $Token -and (-not $Cert -or -not $CertKey -or -not (Test-Path $Cert) -or -not (Test-Path $CertKey))) {
+    throw '-Otlp needs -Token, or -Cert and -CertKey, the files of this computer''s client certificate'
   }
   if ($Otlp -notlike '*:*') { throw '-Otlp is <host>:<port>' }
   # Over OTLP a computer reports its parts, which is what critical sends.
@@ -77,8 +80,13 @@ if ($LASTEXITCODE -ne 0) { throw "could not protect $data" }
 if ($Otlp) {
   $otlpDir = Join-Path $data 'otlp'
   New-Item -ItemType Directory -Force -Path $otlpDir | Out-Null
-  Copy-Item -Force -Path $Cert -Destination (Join-Path $otlpDir 'tls.crt')
-  Copy-Item -Force -Path $CertKey -Destination (Join-Path $otlpDir 'tls.key')
+  if ($Token) {
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $otlpDir 'tls.crt'), (Join-Path $otlpDir 'tls.key')
+    [IO.File]::WriteAllText((Join-Path $otlpDir 'fleet.token'), "$Token`n")
+  } else {
+    Copy-Item -Force -Path $Cert -Destination (Join-Path $otlpDir 'tls.crt')
+    Copy-Item -Force -Path $CertKey -Destination (Join-Path $otlpDir 'tls.key')
+  }
   Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $join 'enroll.key')
 }
 if ($Key) { [IO.File]::WriteAllText((Join-Path $join 'enroll.key'), "$Key`n") }
@@ -92,6 +100,7 @@ if ($Core) {
 if ($Otlp) {
   $arguments += "--export-otlp-endpoint=$Otlp", "--export-otlp-cert-file=`"$(Join-Path $otlpDir 'tls.crt')`"",
     "--export-otlp-key-file=`"$(Join-Path $otlpDir 'tls.key')`"", "--join-state-dir=`"$join`""
+  if ($Token) { $arguments += "--export-otlp-token-file=`"$(Join-Path $otlpDir 'fleet.token')`"" }
   if ($Name) { $arguments += "--cluster-name=$Name" }
 }
 if ($Ui) { $arguments += "--ui-listen=$Ui" }

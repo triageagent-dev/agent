@@ -238,6 +238,12 @@ spec:
             - --otlp-computers-configmap={{ include "triage-agent.fullname" . }}-computers
             - --otlp-computers-shards={{ $shards }}
             {{- end }}
+            {{- if .Values.otlp.enroll }}
+            {{- if not .Values.otlp.ownCA }}
+            {{- fail "otlp.enroll needs otlp.ownCA: the computers' certificates are signed by the agent's own client CA" }}
+            {{- end }}
+            - --otlp-enroll
+            {{- end }}
             {{- with (.Values.otlp.behindLoadBalancer | default dict) }}
             {{- if .healthPort }}
             - --health-addr=:{{ .healthPort | int }}

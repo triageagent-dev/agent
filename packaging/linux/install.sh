@@ -5,8 +5,11 @@
 #   sudo sh install.sh --core <core-host> --ca SHA256:<fp> --tenant <tenant-id> \
 #     --name <name> --key tak_<id>_<secret>
 #
-# A laptop of a fleet reports over OTLP to a receiver instead, with the client
-# certificate it was issued (no key, no connection held to the core):
+# A laptop of a fleet reports over OTLP to a receiver instead (no connection
+# held to the core). The same command installs every laptop: it carries the
+# fleet's token, and the laptop gets its own certificate from the receiver:
+#   sudo sh install.sh --otlp <host:port> --token <token> [--name <name>]
+# or with a certificate issued for this laptop:
 #   sudo sh install.sh --otlp <host:port> --cert <file> --cert-key <file> [--name <name>]
 #
 # --telemetry critical sends only what a prognosis is made from, and the
@@ -14,7 +17,7 @@
 # service: a laptop. Without it every service is an application: a server.
 set -eu
 
-CORE="" CA="" TENANT="" NAME="" KEY="" TELEMETRY="" OTLP="" CERT="" CERTKEY=""
+CORE="" CA="" TENANT="" NAME="" KEY="" TELEMETRY="" OTLP="" CERT="" CERTKEY="" TOKEN=""
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 die() { echo "install.sh: $*" >&2; exit 1; }
@@ -30,6 +33,7 @@ while [ $# -gt 0 ]; do
 	--otlp) OTLP="$2"; shift 2 ;;
 	--cert) CERT="$2"; shift 2 ;;
 	--cert-key) CERTKEY="$2"; shift 2 ;;
+	--token) TOKEN="$2"; shift 2 ;;
 	*) die "unknown argument $1" ;;
 	esac
 done
@@ -37,7 +41,9 @@ done
 [ "$(id -u)" -eq 0 ] || die "run with sudo"
 if [ -n "$OTLP" ]; then
 	[ -z "$CORE" ] && [ -z "$KEY" ] || die "--otlp replaces --core and --key"
-	[ -f "$CERT" ] && [ -f "$CERTKEY" ] || die "--otlp needs --cert and --cert-key, the files of this computer's client certificate"
+	if [ -z "$TOKEN" ]; then
+		[ -f "$CERT" ] && [ -f "$CERTKEY" ] || die "--otlp needs --token, or --cert and --cert-key, the files of this computer's client certificate"
+	fi
 	case "$OTLP" in *:*) ;; *) die "--otlp is <host>:<port>" ;; esac
 	# Over OTLP a computer reports its parts, which is what critical sends.
 	[ -z "$TELEMETRY" ] || [ "$TELEMETRY" = critical ] || die "--otlp sends critical telemetry only"
@@ -66,16 +72,26 @@ chmod 0700 /var/lib/triage-agent/join
 ENV=/etc/triage-agent/env
 [ -f "$ENV" ] && cp -p "$ENV" "$ENV.bak"
 if [ -n "$OTLP" ]; then
-	mkdir -p /etc/triage-agent/otlp
-	install -m 0600 "$CERT" /etc/triage-agent/otlp/tls.crt
-	install -m 0600 "$CERTKEY" /etc/triage-agent/otlp/tls.key
+	# Beside the join state: the one place the service may write, and the
+	# certificate an enrolment brings is written by the service.
+	O=/var/lib/triage-agent/join/otlp
+	mkdir -p "$O"
+	TOKENARG=""
+	if [ -n "$TOKEN" ]; then
+		rm -f "$O/tls.crt" "$O/tls.key"
+		printf '%s\n' "$TOKEN" >"$O/fleet.token"
+		TOKENARG=" --export-otlp-token-file=$O/fleet.token"
+	else
+		install -m 0600 "$CERT" "$O/tls.crt"
+		install -m 0600 "$CERTKEY" "$O/tls.key"
+	fi
 	cat >"$ENV" <<EOF
 # Written by install.sh; after an edit run: systemctl restart triage-agent
 TA_ENDPOINT=--export-otlp-endpoint=${OTLP}
 TA_JOIN_STATE_DIR=--join-state-dir=/var/lib/triage-agent/join
 TA_CLUSTER_NAME=${NAME:+--cluster-name=${NAME}}
 TA_COLLECTORS=--log-metrics-enabled --use-metrics-enabled
-TA_EXTRA=--host-telemetry=critical --export-otlp-cert-file=/etc/triage-agent/otlp/tls.crt --export-otlp-key-file=/etc/triage-agent/otlp/tls.key
+TA_EXTRA=--host-telemetry=critical --export-otlp-cert-file=$O/tls.crt --export-otlp-key-file=$O/tls.key$TOKENARG
 EOF
 	rm -f /var/lib/triage-agent/join/enroll.key
 else

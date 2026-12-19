@@ -5,8 +5,11 @@
 #   sudo sh install.sh --core <core-host> --ca SHA256:<fp> --tenant <tenant-id> \
 #     --name <name> --key tak_<id>_<secret>
 #
-# A laptop of a fleet reports over OTLP to a receiver instead, with the client
-# certificate it was issued (no key, no connection held to the core):
+# A laptop of a fleet reports over OTLP to a receiver instead (no connection
+# held to the core). The same command installs every laptop: it carries the
+# fleet's token, and the laptop gets its own certificate from the receiver:
+#   sudo sh install.sh --otlp <host:port> --token <token> [--name <name>]
+# or with a certificate issued for this laptop:
 #   sudo sh install.sh --otlp <host:port> --cert <file> --cert-key <file> [--name <name>]
 #
 # --telemetry critical sends only what a prognosis is made from, and the Mac
@@ -16,7 +19,7 @@
 #   sudo sh install.sh
 set -eu
 
-CORE="" CA="" TENANT="" NAME="" KEY="" UI="" TELEMETRY="" OTLP="" CERT="" CERTKEY=""
+CORE="" CA="" TENANT="" NAME="" KEY="" UI="" TELEMETRY="" OTLP="" CERT="" CERTKEY="" TOKEN=""
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BINARY="$HERE/triage-spot"
 
@@ -34,6 +37,7 @@ while [ $# -gt 0 ]; do
 	--otlp) OTLP="$2"; shift 2 ;;
 	--cert) CERT="$2"; shift 2 ;;
 	--cert-key) CERTKEY="$2"; shift 2 ;;
+	--token) TOKEN="$2"; shift 2 ;;
 	--binary) BINARY="$2"; shift 2 ;;
 	*) die "unknown argument $1" ;;
 	esac
@@ -43,7 +47,9 @@ done
 [ -x "$BINARY" ] || die "no agent binary at $BINARY"
 if [ -n "$OTLP" ]; then
 	[ -z "$CORE" ] && [ -z "$KEY" ] || die "--otlp replaces --core and --key"
-	[ -f "$CERT" ] && [ -f "$CERTKEY" ] || die "--otlp needs --cert and --cert-key, the files of this computer's client certificate"
+	if [ -z "$TOKEN" ]; then
+		[ -f "$CERT" ] && [ -f "$CERTKEY" ] || die "--otlp needs --token, or --cert and --cert-key, the files of this computer's client certificate"
+	fi
 	case "$OTLP" in *:*) ;; *) die "--otlp is <host>:<port>" ;; esac
 	# Over OTLP a computer reports its parts, which is what critical sends.
 	[ -z "$TELEMETRY" ] || [ "$TELEMETRY" = critical ] || die "--otlp sends critical telemetry only"
@@ -77,8 +83,13 @@ install -m 0755 "$BINARY" "$BIN"
 install -d -m 0700 "$STATE" "$STATE/join"
 if [ -n "$OTLP" ]; then
 	install -d -m 0700 "$STATE/otlp"
-	install -m 0600 "$CERT" "$STATE/otlp/tls.crt"
-	install -m 0600 "$CERTKEY" "$STATE/otlp/tls.key"
+	if [ -n "$TOKEN" ]; then
+		rm -f "$STATE/otlp/tls.crt" "$STATE/otlp/tls.key"
+		(umask 077 && printf '%s\n' "$TOKEN" >"$STATE/otlp/fleet.token")
+	else
+		install -m 0600 "$CERT" "$STATE/otlp/tls.crt"
+		install -m 0600 "$CERTKEY" "$STATE/otlp/tls.key"
+	fi
 	rm -f "$STATE/join/enroll.key"
 fi
 if [ -n "$KEY" ]; then
@@ -110,6 +121,7 @@ XML
 		echo "    <string>--export-otlp-endpoint=$OTLP</string>"
 		echo "    <string>--export-otlp-cert-file=$STATE/otlp/tls.crt</string>"
 		echo "    <string>--export-otlp-key-file=$STATE/otlp/tls.key</string>"
+		[ -z "$TOKEN" ] || echo "    <string>--export-otlp-token-file=$STATE/otlp/fleet.token</string>"
 		echo "    <string>--join-state-dir=$STATE/join</string>"
 		[ -z "$NAME" ] || echo "    <string>--cluster-name=$NAME</string>"
 	fi

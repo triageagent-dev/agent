@@ -133,6 +133,7 @@ func main() {
 	var otlpListen, otlpAllowed, otlpForwarders, otlpClientCA, otlpClientCASecret, sensorExtraNames string
 	var otlpCertHeader, otlpCertFrom, otlpComputersCM string
 	var otlpComputersShards int
+	var otlpEnroll bool
 	var otlpMaxResources, otlpMaxPoints, otlpMaxPerSender, otlpMaxRequest, otlpMaxSeries, otlpMaxInFlight int
 	var otlpExpire time.Duration
 	var otlpTLSCert, otlpTLSKey, otlpTenantsFlag, sensorClientCert, sensorClientKey string
@@ -159,6 +160,7 @@ func main() {
 	flag.DurationVar(&hostHealthInterval, "host-health-interval", hosthealth.DefaultInterval, "host mode on Windows: how often the hardware and the fault events are read.")
 	flag.StringVar(&exportF.endpoint, "export-otlp-endpoint", "", "host mode: the OTLP/gRPC receiver (host:port) this computer reports to, in place of a connection to the core: its parts as the metric triage.computer.part, its findings as log records. --triage-endpoint stays empty. Needs --cluster-name or a host name: it is the computer's name and its namespace.")
 	flag.StringVar(&exportF.cert, "export-otlp-cert-file", "", "host mode with --export-otlp-endpoint: PEM client certificate the receiver knows this sender by (triage-agent otlp-cert issues one).")
+	flag.StringVar(&exportF.token, "export-otlp-token-file", "", "host mode with --export-otlp-endpoint: file with the token of the computer's fleet. A computer with no certificate in --export-otlp-cert-file yet sends it to the receiver once, is given its certificate there, and removes the file.")
 	flag.StringVar(&exportF.key, "export-otlp-key-file", "", "host mode with --export-otlp-endpoint: the key of --export-otlp-cert-file.")
 	flag.StringVar(&exportF.ca, "export-otlp-ca-file", "", "host mode with --export-otlp-endpoint: PEM CA the receiver's certificate is checked against; the system's when empty.")
 	flag.StringVar(&exportF.serverName, "export-otlp-server-name", "", "host mode with --export-otlp-endpoint: the name on the receiver's certificate when it is not the endpoint's host.")
@@ -262,6 +264,7 @@ func main() {
 	flag.StringVar(&otlpCertHeader, "otlp-client-cert-header", "", "controller: request header in which a load balancer in front hands on the sender's client certificate (RFC 9440, for example x-client-cert-leaf). The receiver verifies it against the client CA. Needs --otlp-client-cert-from.")
 	flag.StringVar(&otlpComputersCM, "otlp-computers-configmap", "", "controller with --kubernetes=false: name prefix of the ConfigMaps in the pod namespace (<prefix>-0 ..) that keep the computers that report, so they outlive every replica. Empty keeps them in memory only.")
 	flag.IntVar(&otlpComputersShards, "otlp-computers-shards", 4, "controller: how many ConfigMaps --otlp-computers-configmap spreads the computers over.")
+	flag.BoolVar(&otlpEnroll, "otlp-enroll", false, "controller: give the computers of a fleet their client certificate on the OTLP port. A computer sends the workspace's event-source token; the core is asked whether it is that workspace's. Needs --otlp-client-ca-secret and one workspace.")
 	flag.StringVar(&otlpCertFrom, "otlp-client-cert-from", "", "controller: comma-separated address ranges the load balancer connects from; --otlp-client-cert-header counts only on a connection from one of them.")
 	flag.StringVar(&otlpClientCA, "otlp-client-ca-file", "", "controller: PEM CA for mutual TLS on the OTLP receiver; a sender whose client certificate chains to it needs no token.")
 	// The otlp sensor role (docs/adr/0022-otlp-sensor-role.md): --mode=otlp
@@ -806,7 +809,7 @@ func main() {
 		service: sensorService, serviceAccount: sensorServiceAccount, stale: sensorStale,
 		extraNames: splitNonEmpty(sensorExtraNames),
 		meshListen: meshListen, meshService: meshService,
-		otlpListen: otlpListen, otlpAllowed: mustParseOTLPAllowed(otlpAllowed), otlpForwarders: mustParseOTLPAllowed(otlpForwarders), otlpCertHeader: otlpCertHeader, otlpCertFrom: mustParseProxyFrom(otlpCertFrom), otlpClientCA: otlpClientCA, otlpClientCASecret: otlpClientCASecret,
+		otlpListen: otlpListen, otlpAllowed: mustParseOTLPAllowed(otlpAllowed), otlpForwarders: mustParseOTLPAllowed(otlpForwarders), otlpCertHeader: otlpCertHeader, otlpCertFrom: mustParseProxyFrom(otlpCertFrom), otlpEnroll: otlpEnroll, coreEndpoint: triageEndpoint, cluster: clusterName, coreVersion: appVersion(), coreInsecureTLS: coreInsecure, otlpClientCA: otlpClientCA, otlpClientCASecret: otlpClientCASecret,
 		otlpMaxResources: otlpMaxResources, otlpMaxPoints: otlpMaxPoints,
 		otlpMaxPerSender: otlpMaxPerSender, otlpMaxRequest: otlpMaxRequest, otlpMaxSeries: otlpMaxSeries,
 		otlpMaxInFlight: otlpMaxInFlight, otlpExpire: otlpExpire,

@@ -184,6 +184,14 @@ otlp:
     # for the load balancer's health check: it cannot check the gRPC port.
     # 0 serves none.
     healthPort: 0
+  # Give the computers of a fleet (laptops) their client certificate on the
+  # OTLP port. Every computer is installed with the same command, which
+  # carries an event-source token of the workspace; the computer sends it
+  # once, the agent has the core confirm it is that workspace's, and answers
+  # with a certificate under the computer's name. Needs ownCA and one
+  # workspace. A load balancer in front must then let a caller without a
+  # client certificate through (the receiver still refuses its reports).
+  enroll: false
   # With kubernetes.watch=false: the computers that report their parts
   # (laptops) are kept in this many ConfigMaps of the release namespace
   # (<fullname>-computers-<n>), so they stay known while they are shut even

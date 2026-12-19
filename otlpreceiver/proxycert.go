@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -126,4 +127,13 @@ func parseHeaderCert(v string) (*x509.Certificate, error) {
 		return nil, errors.New("the client certificate header holds no certificate")
 	}
 	return c, nil
+}
+
+// parseHeaderCertPEM reads the first certificate of a PEM text.
+func parseHeaderCertPEM(text string) (*x509.Certificate, error) {
+	block, _ := pem.Decode([]byte(text))
+	if block == nil {
+		return nil, errors.New("no PEM certificate")
+	}
+	return x509.ParseCertificate(block.Bytes)
 }

@@ -168,7 +168,7 @@ func (k *computerKeeper) Start(ctx context.Context) error {
 		k.table.Observe(known)
 		if err != nil {
 			k.log.Error(err, "computers: not all of the stored ones are read")
-		} else {
+		} else if k.store.held {
 			// What the cluster holds is what the last leader knew.
 			k.heard.Store(true)
 		}

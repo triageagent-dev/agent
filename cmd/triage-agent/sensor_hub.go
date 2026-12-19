@@ -57,6 +57,12 @@ type sensorHubOptions struct {
 	// that checks client certificates itself (otlpreceiver.ProxyCert).
 	otlpCertHeader string
 	otlpCertFrom   []netip.Prefix
+	// otlpEnroll lets the computers of a fleet get their certificate for
+	// the workspace's event-source token; the rest is what asking the core
+	// about a token needs.
+	otlpEnroll                         bool
+	coreEndpoint, cluster, coreVersion string
+	coreInsecureTLS                    bool
 	// otlpNamespaceInScope says whether a plain namespace is inside a
 	// tenant's workspace scope (push.Pusher.WorkspaceNamespaceInScope); nil
 	// allows every namespace.
@@ -226,14 +232,39 @@ func startOTLPReceiver(mgr manager.Manager, client kubernetes.Interface, cert tl
 		proxy = &otlpreceiver.ProxyCert{Header: strings.ToLower(o.otlpCertHeader), From: o.otlpCertFrom, Roots: pool}
 		setupLog.Info("otlp receiver: a load balancer may hand on the sender's client certificate; the receiver verifies it against the client CA", "header", proxy.Header, "from", o.otlpCertFrom)
 	}
+	var enroll *otlpreceiver.Enroller
+	if o.otlpEnroll {
+		if o.otlpClientCASecret == "" || len(o.otlpTenants) != 1 {
+			setupLog.Error(nil, "--otlp-enroll needs the agent's own client CA (--otlp-client-ca-secret) and one workspace: the certificates are signed by that CA for that workspace")
+			os.Exit(1)
+		}
+		verify, err := coreTokenVerifier(o.coreEndpoint, o.coreInsecureTLS, o.otlpTenants[0], o.cluster, o.coreVersion)
+		if err != nil {
+			setupLog.Error(err, "--otlp-enroll")
+			os.Exit(1)
+		}
+		ns, secret := podNamespace(), o.otlpClientCASecret
+		enroll = &otlpreceiver.Enroller{Verify: verify, Issue: func(name, tenant string) ([]byte, []byte, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			caCert, caKey, err := otlpreceiver.LoadClientCA(ctx, client, ns, secret)
+			if err != nil {
+				return nil, nil, err
+			}
+			return otlpreceiver.IssueClientCert(caCert, caKey, "", name, []string{tenant}, enrollCertValidity)
+		}}
+		setupLog.Info("otlp receiver: computers enrol with the workspace's event-source token and get a client certificate", "tenant", o.otlpTenants[0])
+	}
 	// The load balancer presents no client certificate of its own, so one is
 	// optional on the connection when a header may carry it.
-	tc := otlpreceiver.ServerTLS(cert, pool, len(o.otlpAllowed) > 0 || proxy != nil)
+	// A computer that enrols has none yet either.
+	tc := otlpreceiver.ServerTLS(cert, pool, len(o.otlpAllowed) > 0 || proxy != nil || enroll != nil)
 	r := otlpreceiver.New(otlpreceiver.Options{
 		Addr:      o.otlpListen,
 		TLS:       credentials.NewTLS(tc),
 		Auth:      &otlpreceiver.TokenReviewAuth{Client: client, Allowed: o.otlpAllowed, Forwarders: o.otlpForwarders},
 		ProxyCert: proxy,
+		Enroll:    enroll,
 		Sink:      hub.Ingest,
 		Log:       ctrl.Log,
 		TenantAllowed: func(tenant string) bool {

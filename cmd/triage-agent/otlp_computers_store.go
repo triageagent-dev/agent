@@ -41,6 +41,10 @@ type computerStore struct {
 	shards int
 	// written is what each shard held at the last load or save.
 	written map[int][]byte
+	// held says whether any shard held computers at the last load: an empty
+	// store, as the chart first makes it, knows nothing of what the other
+	// replicas know.
+	held bool
 }
 
 func (s *computerStore) name(i int) string { return fmt.Sprintf("%s-%d", s.prefix, i) }
@@ -69,6 +73,7 @@ func (s *computerStore) load(ctx context.Context) (map[string]fleet.Report, erro
 		if len(raw) == 0 {
 			continue
 		}
+		s.held = true
 		part, err := decodeComputers(raw)
 		if err != nil {
 			if firstErr == nil {

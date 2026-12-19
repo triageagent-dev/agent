@@ -163,7 +163,10 @@ type Options struct {
 	// ProxyCert, when set, takes a sender's certificate from a header a load
 	// balancer in front set (proxycert.go).
 	ProxyCert *ProxyCert
-	Sink      Sink
+	// Enroll, when set, gives the computers of a fleet their certificates
+	// on this port (enroll.go).
+	Enroll *Enroller
+	Sink   Sink
 	// TenantAllowed, when non-nil, says whether this agent serves a tenant a
 	// certificate names. A resource for any other tenant is refused with a
 	// reason, so a certificate cannot place data on a tenant the agent has no
@@ -384,6 +387,9 @@ func (r *Receiver) Serve(ctx context.Context, lis net.Listener) error {
 	collectorpb.RegisterMetricsServiceServer(srv, r)
 	collectortrace.RegisterTraceServiceServer(srv, traceService{r: r})
 	collectorlogs.RegisterLogsServiceServer(srv, logService{r: r})
+	if r.opts.Enroll != nil {
+		r.opts.Enroll.register(srv)
+	}
 	r.log.Info("otlp receiver listening", "addr", lis.Addr().String())
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(lis) }()
