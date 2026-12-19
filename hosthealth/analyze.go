@@ -29,12 +29,11 @@ const (
 
 	diskWearHigh        = 80.0
 	diskTemperatureHigh = 70.0
-	// A volume under volumeFreeLow percent free is worth a word, and no more:
-	// 3% of a large disk is many gigabytes, and the computer works. It is
-	// serious under volumeFreeCritical bytes, where updates, swap and saving
-	// start to fail, or when its own trend takes it there within
-	// volumeFullSoon days.
-	volumeFreeLow      = 10.0
+	// A volume is judged by its free bytes and their trend, never by a
+	// percentage: 3% of a large disk is many gigabytes, and the computer
+	// works. It is serious under volumeFreeCritical bytes, where updates,
+	// swap and saving start to fail, or when its own trend takes it there
+	// within volumeFullSoon days; a trend that gets there later is a word.
 	volumeFreeCritical = 5e9
 	volumeFullSoon     = 7.0
 	batteryHealthLow   = 70.0
@@ -154,14 +153,10 @@ func Analyze(now time.Time, s Snapshot, h *History, service ServiceName) []Findi
 			continue
 		}
 		c := volumeName(v)
-		switch {
-		case *v.Free < volumeFreeCritical:
-			add(c, "Volume", "VolumeAlmostFull", "", step(volumeFreeLow-p, 2),
+		if *v.Free < volumeFreeCritical {
+			add(c, "Volume", "VolumeAlmostFull", "", step((volumeFreeCritical-*v.Free)/1e9, 1),
 				"volume %s has %.1f GB free (%.1f%%)", v.ID, *v.Free/1e9, p)
 			serious()
-		case p < volumeFreeLow:
-			add(c, "Volume", "VolumeLow", "", step(volumeFreeLow-p, 2),
-				"volume %s has %.1f%% free (%.1f GB)", v.ID, p, *v.Free/1e9)
 		}
 		if rate, ok := h.Trend(c+".freePct", now); ok && rate < 0 && *v.Free >= volumeFreeCritical {
 			perDay := -rate / 100 * *v.Size // bytes a day

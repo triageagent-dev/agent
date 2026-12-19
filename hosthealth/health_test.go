@@ -309,7 +309,7 @@ func TestRemovableDisksAreIgnored(t *testing.T) {
 
 func TestMonitorReportsOnceADayAndOnANewLevel(t *testing.T) {
 	now := testNow
-	free := 8.0
+	free := 4.5
 	var sent []Finding
 	accept := false
 	o := Options{
@@ -345,11 +345,11 @@ func TestMonitorReportsOnceADayAndOnANewLevel(t *testing.T) {
 	m.save()
 	m = New(o)
 	check(1, "after a restart")
-	free = 4
+	free = 2.5
 	check(2, "a worse level")
-	free = 8
+	free = 4.5
 	check(2, "back to the better level")
-	free = 4
+	free = 2.5
 	check(2, "and worse again within the day")
 	now = now.Add(25 * time.Hour)
 	check(3, "a day later")
