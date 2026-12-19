@@ -831,7 +831,9 @@ func main() {
 			setupLog.Error(err, "the computers that report are not read; starting with none")
 			computers, _ = fleet.NewTable(fleet.TableOptions{})
 		}
-		keeper := &computerKeeper{hub: hub, table: computers, log: ctrl.Log.WithName("computers")}
+		keeper := &computerKeeper{hub: hub, table: computers, log: ctrl.Log.WithName("computers"),
+			elected: mgr.Elected(), sendEvent: pusher.SendComputerEvent}
+		computerFindings.Store(&keeper)
 		if meshNet != nil {
 			keeper.mesh = meshNet
 		}
@@ -842,7 +844,6 @@ func main() {
 				os.Exit(1)
 			}
 			keeper.store = &computerStore{client: kc, ns: podNamespace(), prefix: otlpComputersCM, shards: otlpComputersShards}
-			keeper.elected = mgr.Elected()
 		}
 		if err := mgr.Add(keeper); err != nil {
 			setupLog.Error(err, "unable to keep the computers that report")

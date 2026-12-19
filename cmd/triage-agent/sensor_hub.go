@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/credentials"
@@ -265,8 +266,14 @@ func startOTLPReceiver(mgr manager.Manager, client kubernetes.Interface, cert tl
 		Auth:      &otlpreceiver.TokenReviewAuth{Client: client, Allowed: o.otlpAllowed, Forwarders: o.otlpForwarders},
 		ProxyCert: proxy,
 		Enroll:    enroll,
-		Sink:      hub.Ingest,
-		Log:       ctrl.Log,
+		// The keeper of the computers exists only once the pusher does.
+		Finding: func(f otlpreceiver.Finding) {
+			if k := computerFindings.Load(); k != nil {
+				(*k).Finding(f)
+			}
+		},
+		Sink: hub.Ingest,
+		Log:  ctrl.Log,
 		TenantAllowed: func(tenant string) bool {
 			return slices.Contains(o.otlpTenants, tenant)
 		},
@@ -507,3 +514,7 @@ func joinedTenants(join []string, target string) []string {
 	}
 	return out
 }
+
+// computerFindings is where the receiver's findings go: the keeper of the
+// computers, set when an agent that watches no Kubernetes objects starts one.
+var computerFindings atomic.Pointer[*computerKeeper]

@@ -16,6 +16,8 @@ import (
 
 	"github.com/triageagent-dev/agent/fleet"
 	"github.com/triageagent-dev/agent/metricset"
+	"github.com/triageagent-dev/agent/otlpreceiver"
+	"github.com/triageagent-dev/agent/push"
 )
 
 const (
@@ -42,6 +44,9 @@ type computersMsg struct {
 	All       bool                    `json:"all,omitempty"`
 	Last      bool                    `json:"last,omitempty"`
 	Computers map[string]fleet.Report `json:"computers"`
+	// Findings are warnings of computers that the replica which received
+	// them hands to the others: the one that leads sends them to the core.
+	Findings []otlpreceiver.Finding `json:"findings,omitempty"`
 }
 
 // computersMesh is the part of the replica mesh the computers travel on.
@@ -69,6 +74,8 @@ type computerKeeper struct {
 	store   *computerStore
 	elected <-chan struct{}
 	saved   time.Time
+	// sendEvent sends a computer's warning to the core; nil sends none.
+	sendEvent func(namespace string, e push.HostEvent) bool
 
 	sent, sentAll time.Time
 	peers         []string
@@ -143,11 +150,67 @@ func (k *computerKeeper) publish(reports map[string]fleet.Report, all bool) bool
 	return ok
 }
 
+// leads says whether this replica is the one that talks to the core.
+func (k *computerKeeper) leads() bool {
+	if k.elected == nil {
+		return true
+	}
+	select {
+	case <-k.elected:
+		return true
+	default:
+		return false
+	}
+}
+
+// Finding takes a computer's warning from this replica's receiver. The core
+// hears it from the replica that leads: this one when it does, otherwise the
+// others are told and the leader among them sends it. A finding is the
+// computer's own account of what is wrong ("volume data has 2.6% free"), so
+// the core's issue says that, not only that a part is not ready.
+func (k *computerKeeper) Finding(f otlpreceiver.Finding) {
+	if k.leads() {
+		k.toCore(f)
+		return
+	}
+	if k.mesh == nil {
+		return
+	}
+	if b, err := json.Marshal(computersMsg{Findings: []otlpreceiver.Finding{f}}); err == nil {
+		k.mesh.PublishComputers(b)
+	}
+}
+
+func (k *computerKeeper) toCore(f otlpreceiver.Finding) {
+	if k.sendEvent == nil {
+		return
+	}
+	name := f.Part
+	if name == "" {
+		name = f.Host
+	}
+	kind := f.Kind
+	if kind == "" {
+		kind = "Computer"
+	}
+	if !k.sendEvent(f.Namespace, push.HostEvent{Kind: kind, Name: name, Reason: f.Reason, Message: f.Message}) {
+		k.log.V(1).Info("computers: a finding did not reach the core", "computer", f.Host, "reason", f.Reason)
+	}
+}
+
 // apply takes what another replica learned.
 func (k *computerKeeper) apply(b []byte) {
 	var msg computersMsg
 	if err := json.Unmarshal(b, &msg); err != nil {
 		k.log.V(1).Info("computers: a replica's message is not read", "error", err.Error())
+		return
+	}
+	if len(msg.Findings) > 0 {
+		if k.leads() {
+			for _, f := range msg.Findings {
+				k.toCore(f)
+			}
+		}
 		return
 	}
 	k.table.Observe(msg.Computers)
@@ -193,9 +256,7 @@ func (k *computerKeeper) save(ctx context.Context, now time.Time) {
 	if k.store == nil || now.Sub(k.saved) < computersSave {
 		return
 	}
-	select {
-	case <-k.elected:
-	default:
+	if !k.leads() {
 		return
 	}
 	k.saved = now

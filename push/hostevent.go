@@ -61,3 +61,29 @@ func (p *Pusher) SendHostEvent(e HostEvent) bool {
 	}))
 	return ok || p.opts.Endpoint == ""
 }
+
+// SendComputerEvent queues one warning about a computer that reports through
+// this agent's receiver (a laptop of a fleet), in the computer's own
+// namespace, and reports whether it was taken. It is the same frame a host's
+// own warning is, so the core reads a laptop's finding alike whichever way it
+// came. Without a connection nothing is taken.
+func (p *Pusher) SendComputerEvent(namespace string, e HostEvent) bool {
+	if p == nil || namespace == "" || e.Name == "" || e.Reason == "" {
+		return false
+	}
+	if p.opts.Endpoint != "" && !p.live.Load() {
+		return false
+	}
+	now := metav1.NewTime(p.opts.now())
+	return p.enqueueOK(newK8sEvent(p.opts.ClusterName, &corev1.Event{
+		ObjectMeta:          metav1.ObjectMeta{Name: fmt.Sprintf("%s.%x", e.Name, now.UnixNano()), Namespace: namespace},
+		InvolvedObject:      corev1.ObjectReference{Kind: e.Kind, Namespace: namespace, Name: e.Name},
+		Type:                corev1.EventTypeWarning,
+		Reason:              e.Reason,
+		Message:             e.Message,
+		FirstTimestamp:      now,
+		LastTimestamp:       now,
+		Count:               1,
+		ReportingController: "triage-spot",
+	}))
+}

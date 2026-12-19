@@ -166,7 +166,12 @@ type Options struct {
 	// Enroll, when set, gives the computers of a fleet their certificates
 	// on this port (enroll.go).
 	Enroll *Enroller
-	Sink   Sink
+	// Finding, when set, is told every warning a computer sends as a log
+	// record of the scope FindingScope: what its health check found, in its
+	// own words. Such a record is more than a count: it is why the computer
+	// is not well, and the core must read it as written.
+	Finding func(f Finding)
+	Sink    Sink
 	// TenantAllowed, when non-nil, says whether this agent serves a tenant a
 	// certificate names. A resource for any other tenant is refused with a
 	// reason, so a certificate cannot place data on a tenant the agent has no
