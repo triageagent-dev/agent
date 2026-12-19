@@ -393,6 +393,9 @@ func (r *Receiver) Serve(ctx context.Context, lis net.Listener) error {
 	collectortrace.RegisterTraceServiceServer(srv, traceService{r: r})
 	collectorlogs.RegisterLogsServiceServer(srv, logService{r: r})
 	if r.opts.Enroll != nil {
+		if r.opts.Enroll.Sender == nil {
+			r.opts.Enroll.Sender = r.authenticate
+		}
 		r.opts.Enroll.register(srv)
 	}
 	r.log.Info("otlp receiver listening", "addr", lis.Addr().String())

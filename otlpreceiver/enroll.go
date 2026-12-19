@@ -30,6 +30,8 @@ import (
 const (
 	EnrollService = "triageagent.fleet.v1.Enrollment"
 	EnrollMethod  = "/" + EnrollService + "/Enroll"
+	// RenewMethod gives a computer that holds a certificate its next one.
+	RenewMethod = "/" + EnrollService + "/Renew"
 
 	// enrollVerified is how long the core's word on a token is kept, so a
 	// fleet that installs in one hour asks the core once, and enrollRefused
@@ -50,7 +52,10 @@ type Enroller struct {
 	Verify func(ctx context.Context, token string) (tenant string, err error)
 	// Issue signs a client certificate for a computer of the workspace.
 	Issue func(name, tenant string) (certPEM, keyPEM []byte, err error)
-	Now   func() time.Time
+	// Sender says who calls, by the client certificate of the call. The
+	// receiver sets it; without it nothing is renewed.
+	Sender func(ctx context.Context) (Principal, error)
+	Now    func() time.Time
 
 	mu     sync.Mutex
 	known  map[[sha256.Size]byte]enrollWord
@@ -134,25 +139,55 @@ func (e *Enroller) Enroll(ctx context.Context, req *structpb.Struct) (*structpb.
 	return structpb.NewStruct(map[string]any{"cert": string(cert), "key": string(key)})
 }
 
-// register adds the method to the receiver's gRPC server.
+// Renew gives a computer its next certificate: the same name and workspace
+// as the certificate it calls with, which is its whole credential. No token
+// and no word from the core are needed: the certificate chains to the CA
+// that enrolment signs with.
+func (e *Enroller) Renew(ctx context.Context, _ *structpb.Struct) (*structpb.Struct, error) {
+	if e.Sender == nil {
+		return nil, status.Error(codes.Unimplemented, "certificates are not renewed here")
+	}
+	p, err := e.Sender(ctx)
+	if err != nil || len(p.Tenants) != 1 || !enrollName.MatchString(p.Name) {
+		return nil, status.Error(codes.PermissionDenied, "a computer renews with its own certificate")
+	}
+	if !e.allow() {
+		return nil, status.Error(codes.ResourceExhausted, "too many computers renew at once; try again")
+	}
+	cert, key, err := e.Issue(p.Name, p.Tenants[0])
+	if err != nil {
+		return nil, status.Error(codes.Internal, "no certificate could be made")
+	}
+	return structpb.NewStruct(map[string]any{"cert": string(cert), "key": string(key)})
+}
+
+// method wraps one call of the service for gRPC.
+func (e *Enroller) method(name, full string, call func(context.Context, *structpb.Struct) (*structpb.Struct, error)) grpc.MethodDesc {
+	return grpc.MethodDesc{
+		MethodName: name,
+		Handler: func(_ any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+			in := new(structpb.Struct)
+			if err := dec(in); err != nil {
+				return nil, err
+			}
+			if interceptor == nil {
+				return call(ctx, in)
+			}
+			return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: e, FullMethod: full},
+				func(ctx context.Context, req any) (any, error) { return call(ctx, req.(*structpb.Struct)) })
+		},
+	}
+}
+
+// register adds the methods to the receiver's gRPC server.
 func (e *Enroller) register(srv *grpc.Server) {
 	srv.RegisterService(&grpc.ServiceDesc{
 		ServiceName: EnrollService,
 		HandlerType: (*any)(nil),
-		Methods: []grpc.MethodDesc{{
-			MethodName: "Enroll",
-			Handler: func(_ any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
-				in := new(structpb.Struct)
-				if err := dec(in); err != nil {
-					return nil, err
-				}
-				if interceptor == nil {
-					return e.Enroll(ctx, in)
-				}
-				return interceptor(ctx, in, &grpc.UnaryServerInfo{Server: e, FullMethod: EnrollMethod},
-					func(ctx context.Context, req any) (any, error) { return e.Enroll(ctx, req.(*structpb.Struct)) })
-			},
-		}},
+		Methods: []grpc.MethodDesc{
+			e.method("Enroll", EnrollMethod, e.Enroll),
+			e.method("Renew", RenewMethod, e.Renew),
+		},
 		Metadata: "triageagent/fleet/v1/enrollment",
 	}, e)
 }

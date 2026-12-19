@@ -65,6 +65,8 @@ type Exporter struct {
 	parts   map[string]push.AppEvent
 	up      bool
 	changed chan struct{}
+	// renewTried is when the certificate's renewal was last tried.
+	renewTried time.Time
 }
 
 // NewExporter returns an exporter for the computer.
@@ -169,7 +171,9 @@ func (e *Exporter) export(ctx context.Context, call func(context.Context, *grpc.
 		var conn *grpc.ClientConn
 		if conn, err = grpc.NewClient(e.opts.Endpoint, grpc.WithTransportCredentials(e.creds)); err == nil {
 			defer conn.Close()
-			err = call(ctx, conn)
+			if err = call(ctx, conn); err == nil {
+				e.renew(ctx, conn)
+			}
 		}
 	}
 	e.mu.Lock()

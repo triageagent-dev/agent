@@ -85,3 +85,46 @@ func TestEnroller_ATokenOfTheWorkspaceGetsAComputerItsCertificate(t *testing.T) 
 		t.Fatal("a burst of enrolments was all signed")
 	}
 }
+
+// A computer renews with the certificate it holds: the next one names the
+// same computer and workspace, whatever name the call claims. A caller with
+// no certificate, or one that names no single workspace, gets none.
+func TestEnroller_AComputerRenewsWithItsOwnCertificate(t *testing.T) {
+	caCert, caKey, err := newClientCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	who := Principal{Name: "lap-1", Forwarder: true, Tenants: []string{"ws-a"}}
+	var whoErr error
+	e := &Enroller{
+		Issue: func(name, tenant string) ([]byte, []byte, error) {
+			return IssueClientCert(caCert, caKey, "", name, []string{tenant}, time.Hour)
+		},
+		Sender: func(context.Context) (Principal, error) { return who, whoErr },
+	}
+	req, _ := structpb.NewStruct(map[string]any{"name": "someone-else"})
+	resp, err := e.Renew(context.Background(), req)
+	if err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	c, err := parseHeaderCertPEM(resp.GetFields()["cert"].GetStringValue())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := principalFromCert(c)
+	if err != nil || p.Name != "lap-1" || len(p.Tenants) != 1 || p.Tenants[0] != "ws-a" {
+		t.Fatalf("the renewed certificate names %+v (%v)", p, err)
+	}
+	who = Principal{Name: "collector", Forwarder: true}
+	if _, err := e.Renew(context.Background(), req); err == nil {
+		t.Error("a sender with no workspace was given a certificate")
+	}
+	who, whoErr = Principal{}, errors.New("no certificate")
+	if _, err := e.Renew(context.Background(), req); err == nil {
+		t.Error("a caller with no certificate was given one")
+	}
+	e.Sender = nil
+	if _, err := e.Renew(context.Background(), req); err == nil {
+		t.Error("renewal without a way to know the caller")
+	}
+}
