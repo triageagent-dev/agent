@@ -233,6 +233,11 @@ spec:
             {{- with .Values.otlp.allowedServiceAccounts }}
             - --otlp-allowed-service-accounts={{ join "," . }}
             {{- end }}
+            {{- $shards := ((.Values.otlp.computers | default dict).shards | default 0) | int }}
+            {{- if and (not (include "triage-agent.kubernetesWatch" .)) (gt $shards 0) }}
+            - --otlp-computers-configmap={{ include "triage-agent.fullname" . }}-computers
+            - --otlp-computers-shards={{ $shards }}
+            {{- end }}
             {{- with (.Values.otlp.behindLoadBalancer | default dict) }}
             {{- if .healthPort }}
             - --health-addr=:{{ .healthPort | int }}

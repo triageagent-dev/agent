@@ -27,6 +27,9 @@ const (
 	computersAll = 2 * time.Minute
 	// computersPerFrame bounds one message.
 	computersPerFrame = 500
+	// computersSave is how often the leader writes the computers that
+	// changed to the cluster.
+	computersSave = 30 * time.Second
 	// computersWait is how long a replica that hears from no other waits
 	// before it counts as ready: the others may all be gone.
 	computersWait = 45 * time.Second
@@ -61,6 +64,11 @@ type computerKeeper struct {
 	table *fleet.Table
 	mesh  computersMesh // nil with one replica
 	log   logr.Logger
+	// store keeps the computers in the cluster (nil keeps them nowhere);
+	// elected closes when this replica leads, and only the leader writes.
+	store   *computerStore
+	elected <-chan struct{}
+	saved   time.Time
 
 	sent, sentAll time.Time
 	peers         []string
@@ -153,6 +161,19 @@ func (k *computerKeeper) Start(ctx context.Context) error {
 		k.mesh.SetApplyComputers(k.apply)
 	}
 	k.started.Store(k.clock().UnixNano())
+	if k.store != nil {
+		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		known, err := k.store.load(lctx)
+		cancel()
+		k.table.Observe(known)
+		if err != nil {
+			k.log.Error(err, "computers: not all of the stored ones are read")
+		} else {
+			// What the cluster holds is what the last leader knew.
+			k.heard.Store(true)
+		}
+		k.log.Info("computers: read from the cluster", "computers", len(known))
+	}
 	tick := time.NewTicker(computersEvery)
 	defer tick.Stop()
 	for {
@@ -162,7 +183,30 @@ func (k *computerKeeper) Start(ctx context.Context) error {
 			return nil
 		case now := <-tick.C:
 			k.round(now)
+			k.save(ctx, now)
 		}
+	}
+}
+
+// save writes the computers to the cluster when this replica leads.
+func (k *computerKeeper) save(ctx context.Context, now time.Time) {
+	if k.store == nil || now.Sub(k.saved) < computersSave {
+		return
+	}
+	select {
+	case <-k.elected:
+	default:
+		return
+	}
+	k.saved = now
+	sctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	n, err := k.store.save(sctx, k.table.Since(time.Time{}))
+	if err != nil {
+		k.log.Error(err, "computers: not all are stored in the cluster")
+	}
+	if n > 0 {
+		k.log.V(1).Info("computers: stored in the cluster", "shards", n)
 	}
 }
 

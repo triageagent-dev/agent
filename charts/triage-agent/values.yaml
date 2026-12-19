@@ -184,6 +184,13 @@ otlp:
     # for the load balancer's health check: it cannot check the gRPC port.
     # 0 serves none.
     healthPort: 0
+  # With kubernetes.watch=false: the computers that report their parts
+  # (laptops) are kept in this many ConfigMaps of the release namespace
+  # (<fullname>-computers-<n>), so they stay known while they are shut even
+  # when every replica restarts. One ConfigMap takes a few thousand
+  # computers. 0 keeps them in memory only.
+  computers:
+    shards: 4
   # namespace/serviceaccount entries, or namespace/* for every account.
   allowedServiceAccounts: []
   # A token sender may publish only for its own namespace: points that claim
