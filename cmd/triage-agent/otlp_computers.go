@@ -29,9 +29,6 @@ const (
 	computersAll = 2 * time.Minute
 	// computersPerFrame bounds one message.
 	computersPerFrame = 500
-	// computersSave is how often the leader writes the computers that
-	// changed to the cluster.
-	computersSave = 30 * time.Second
 	// computersWait is how long a replica that hears from no other waits
 	// before it counts as ready: the others may all be gone.
 	computersWait = 45 * time.Second
@@ -60,7 +57,9 @@ type computersMesh interface {
 // computerKeeper runs on every replica, leader or not. A receiver forgets a
 // laptop three minutes after its last report, and only the leader lists
 // applications, so without it a replica that becomes leader, or one a rollout
-// just started, would know none of the laptops that are shut. Each replica
+// just started, would know none of the laptops that are shut. The list
+// itself is the core's: it keeps every laptop in its memory cells and tells
+// the replica that connects to it what it holds (FromCore). Each replica
 // reads the reports its hub holds (its own receiver's and, through the
 // gossip of sources, the others') into its own table and passes what it
 // learned on, so every replica holds the same computers.
@@ -69,11 +68,8 @@ type computerKeeper struct {
 	table *fleet.Table
 	mesh  computersMesh // nil with one replica
 	log   logr.Logger
-	// store keeps the computers in the cluster (nil keeps them nowhere);
-	// elected closes when this replica leads, and only the leader writes.
-	store   *computerStore
+	// elected closes when this replica leads: the one that talks to the core.
 	elected <-chan struct{}
-	saved   time.Time
 	// sendEvent sends a computer's warning to the core; nil sends none.
 	sendEvent func(namespace string, e push.HostEvent) bool
 
@@ -227,19 +223,6 @@ func (k *computerKeeper) Start(ctx context.Context) error {
 		k.mesh.SetApplyComputers(k.apply)
 	}
 	k.started.Store(k.clock().UnixNano())
-	if k.store != nil {
-		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		known, err := k.store.load(lctx)
-		cancel()
-		k.table.Observe(known)
-		if err != nil {
-			k.log.Error(err, "computers: not all of the stored ones are read")
-		} else if k.store.held {
-			// What the cluster holds is what the last leader knew.
-			k.heard.Store(true)
-		}
-		k.log.Info("computers: read from the cluster", "computers", len(known))
-	}
 	tick := time.NewTicker(computersEvery)
 	defer tick.Stop()
 	for {
@@ -249,28 +232,29 @@ func (k *computerKeeper) Start(ctx context.Context) error {
 			return nil
 		case now := <-tick.C:
 			k.round(now)
-			k.save(ctx, now)
 		}
 	}
 }
 
-// save writes the computers to the cluster when this replica leads.
-func (k *computerKeeper) save(ctx context.Context, now time.Time) {
-	if k.store == nil || now.Sub(k.saved) < computersSave {
-		return
+// FromCore takes the computers the core holds for this receiver: one frame
+// of a tenant's telling. A report this replica already has newer is kept.
+// The last frame means the core has told all it knows, so the replica is
+// ready to lead and the others hear the same from its next telling of all.
+func (k *computerKeeper) FromCore(_ string, computers []push.ComputerState, last bool) {
+	reports := make(map[string]fleet.Report, len(computers))
+	for _, c := range computers {
+		if c.Host == "" {
+			continue
+		}
+		r := fleet.Report{Host: c.Host, Description: c.Description, At: c.At}
+		for _, p := range c.Parts {
+			r.Parts = append(r.Parts, fleet.Part{Name: p.Name, Kind: p.Kind, Ready: p.Ready, Note: p.Note})
+		}
+		reports[c.Host] = r
 	}
-	if !k.leads() {
-		return
-	}
-	k.saved = now
-	sctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	n, err := k.store.save(sctx, k.table.Since(time.Time{}))
-	if err != nil {
-		k.log.Error(err, "computers: not all are stored in the cluster")
-	}
-	if n > 0 {
-		k.log.V(1).Info("computers: stored in the cluster", "shards", n)
+	k.table.Observe(reports)
+	if last && !k.heard.Swap(true) {
+		k.log.Info("computers: received what the core holds", "computers", k.table.Len())
 	}
 }
 

@@ -16,6 +16,7 @@ package push
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
@@ -59,6 +60,13 @@ const (
 	// changes. The agent holds its Kubernetes events to it (event_caps.go);
 	// the core caps every event it derives either way.
 	KindLimits = "limits"
+
+	// KindComputers is hub→agent: the computers the core holds for a
+	// receiver of many, sent once after a hello that names the "computers"
+	// capability, in several frames with last set on the final one. A
+	// receiver keeps no list of its own: a laptop that is shut is known to
+	// it only from this.
+	KindComputers = "computers"
 
 	// Certificate join (core docs/todo/agent-join.md). KindChallenge is
 	// hub→agent, the first frame when the core runs the join flow; the
@@ -173,6 +181,35 @@ type Frame struct {
 	Join       *JoinPayload       `json:"join,omitempty"`
 	JoinResult *JoinResultPayload `json:"joinResult,omitempty"`
 	Limits     *LimitsPayload     `json:"limits,omitempty"`
+	Computers  *ComputersPayload  `json:"computers,omitempty"`
+}
+
+// CapabilityComputers is the hello capability of a receiver that asks for
+// the computers the core holds for it.
+const CapabilityComputers = "computers"
+
+// ComputersPayload carries part of a tenant's computers.
+type ComputersPayload struct {
+	Tenant    string          `json:"tenant"`
+	Computers []ComputerState `json:"computers"`
+	// Last marks the final frame of the telling.
+	Last bool `json:"last,omitempty"`
+}
+
+// ComputerState is one computer as the core last knew it.
+type ComputerState struct {
+	Host        string              `json:"host"`
+	Description string              `json:"description,omitempty"`
+	At          time.Time           `json:"at"`
+	Parts       []ComputerStatePart `json:"parts"`
+}
+
+// ComputerStatePart is one part with its last words.
+type ComputerStatePart struct {
+	Name  string `json:"name"`
+	Kind  string `json:"kind,omitempty"`
+	Ready bool   `json:"ready"`
+	Note  string `json:"note,omitempty"`
 }
 
 // LimitsPayload carries the caps of a limits frame.

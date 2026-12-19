@@ -11,6 +11,7 @@ import (
 
 	"github.com/triageagent-dev/agent/fleet"
 	"github.com/triageagent-dev/agent/metricset"
+	"github.com/triageagent-dev/agent/push"
 	"github.com/triageagent-dev/agent/sensorstream"
 )
 
@@ -110,5 +111,33 @@ func TestComputerKeeper_EveryReplicaHoldsTheSameComputers(t *testing.T) {
 	}
 	if link == "" || link[:7] != "no word" {
 		t.Fatalf("check-in on the new replica reads %q", link)
+	}
+}
+
+// A receiver that starts with nothing takes the computers the core holds,
+// keeps a newer report of its own, and is ready once the core has told all.
+func TestKeeperTakesTheComputersTheCoreHolds(t *testing.T) {
+	table, _ := fleet.NewTable(fleet.TableOptions{})
+	k := &computerKeeper{hub: noHub{}, table: table, log: logr.Discard()}
+	at := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	table.Observe(map[string]fleet.Report{"lap-live": {Host: "lap-live", At: at.Add(time.Hour)}})
+	k.FromCore("ws", []push.ComputerState{
+		{Host: "lap-shut", Description: "ThinkPad", At: at, Parts: []push.ComputerStatePart{{Name: "volume-c", Kind: "Volume", Note: "3.1 GB free"}}},
+		{Host: "lap-live", At: at},
+	}, false)
+	if k.heard.Load() {
+		t.Fatal("ready before the core's last frame")
+	}
+	k.FromCore("ws", nil, true)
+	if !k.heard.Load() {
+		t.Fatal("not ready after the core's last frame")
+	}
+	all := table.Since(time.Time{})
+	shut, live := all["lap-shut"], all["lap-live"]
+	if len(all) != 2 || shut.Description != "ThinkPad" || len(shut.Parts) != 1 || shut.Parts[0].Note != "3.1 GB free" || shut.Parts[0].Ready {
+		t.Fatalf("computers = %+v", all)
+	}
+	if !live.At.Equal(at.Add(time.Hour)) {
+		t.Errorf("the core's older report replaced a newer one: %v", live.At)
 	}
 }

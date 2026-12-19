@@ -99,16 +99,6 @@ rules:
     resources: ["configmaps"]
     resourceNames: [{{ printf "%s-sensor-ca" (include "triage-agent.fullname" .) | quote }}]
     verbs: ["get", "update"]
-  {{- $shards := (((.Values.otlp | default dict).computers | default dict).shards | default 0) | int }}
-  {{- if and (include "triage-agent.otlp" .) (not (include "triage-agent.kubernetesWatch" .)) (gt $shards 0) }}
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    resourceNames:
-      {{- range $i := until $shards }}
-      - {{ printf "%s-computers-%d" (include "triage-agent.fullname" $) $i | quote }}
-      {{- end }}
-    verbs: ["get", "update"]
-  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -162,21 +152,5 @@ subjects:
     name: {{ include "triage-agent.fullname" . }}-otlp
     namespace: {{ .Release.Namespace }}
   {{- end }}
-{{- end }}
-{{- end }}
-
-{{- $shards := (((.Values.otlp | default dict).computers | default dict).shards | default 0) | int }}
-{{- if and (include "triage-agent.otlp" .) (not (include "triage-agent.kubernetesWatch" .)) (gt $shards 0) }}
-{{- /* The computers that report their parts, kept by the controller. No data
-       field here, so a helm upgrade leaves what the controller wrote. */}}
-{{- range $i := until $shards }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ printf "%s-computers-%d" (include "triage-agent.fullname" $) $i }}
-  namespace: {{ $.Release.Namespace }}
-  labels:
-    {{- include "triage-agent.labels" $ | nindent 4 }}
 {{- end }}
 {{- end }}

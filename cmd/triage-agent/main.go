@@ -131,8 +131,7 @@ func main() {
 	var sensorStale time.Duration
 	var meshListen, meshService string
 	var otlpListen, otlpAllowed, otlpForwarders, otlpClientCA, otlpClientCASecret, sensorExtraNames string
-	var otlpCertHeader, otlpCertFrom, otlpComputersCM string
-	var otlpComputersShards int
+	var otlpCertHeader, otlpCertFrom string
 	var otlpEnroll bool
 	var otlpMaxResources, otlpMaxPoints, otlpMaxPerSender, otlpMaxRequest, otlpMaxSeries, otlpMaxInFlight int
 	var otlpExpire time.Duration
@@ -262,8 +261,6 @@ func main() {
 	flag.DurationVar(&otlpExpire, "otlp-expire", 3*time.Minute, "controller: how long the OTLP receiver keeps a series' state (its last time, a delta total, a span route) without an export refreshing it: three export intervals of a minute.")
 	flag.StringVar(&otlpClientCASecret, "otlp-client-ca-secret", "", "controller: Secret in the pod namespace for the agent's own client CA for the OTLP receiver. The controller creates the CA on first use and trusts it for mutual TLS; issue a sender's certificate with `triage-agent otlp-cert`.")
 	flag.StringVar(&otlpCertHeader, "otlp-client-cert-header", "", "controller: request header in which a load balancer in front hands on the sender's client certificate (RFC 9440, for example x-client-cert-leaf). The receiver verifies it against the client CA. Needs --otlp-client-cert-from.")
-	flag.StringVar(&otlpComputersCM, "otlp-computers-configmap", "", "controller with --kubernetes=false: name prefix of the ConfigMaps in the pod namespace (<prefix>-0 ..) that keep the computers that report, so they outlive every replica. Empty keeps them in memory only.")
-	flag.IntVar(&otlpComputersShards, "otlp-computers-shards", 4, "controller: how many ConfigMaps --otlp-computers-configmap spreads the computers over.")
 	flag.BoolVar(&otlpEnroll, "otlp-enroll", false, "controller: give the computers of a fleet their client certificate on the OTLP port. A computer sends the workspace's event-source token; the core is asked whether it is that workspace's. Needs --otlp-client-ca-secret and one workspace.")
 	flag.StringVar(&otlpCertFrom, "otlp-client-cert-from", "", "controller: comma-separated address ranges the load balancer connects from; --otlp-client-cert-header counts only on a connection from one of them.")
 	flag.StringVar(&otlpClientCA, "otlp-client-ca-file", "", "controller: PEM CA for mutual TLS on the OTLP receiver; a sender whose client certificate chains to it needs no token.")
@@ -837,14 +834,7 @@ func main() {
 		if meshNet != nil {
 			keeper.mesh = meshNet
 		}
-		if otlpComputersCM != "" && otlpComputersShards > 0 {
-			kc, err := kubernetes.NewForConfig(mgr.GetConfig())
-			if err != nil {
-				setupLog.Error(err, "--otlp-computers-configmap: kubernetes client")
-				os.Exit(1)
-			}
-			keeper.store = &computerStore{client: kc, ns: podNamespace(), prefix: otlpComputersCM, shards: otlpComputersShards}
-		}
+		pusher.SetComputersSink(keeper.FromCore)
 		if err := mgr.Add(keeper); err != nil {
 			setupLog.Error(err, "unable to keep the computers that report")
 			os.Exit(1)

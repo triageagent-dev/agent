@@ -192,13 +192,9 @@ otlp:
   # workspace. A load balancer in front must then let a caller without a
   # client certificate through (the receiver still refuses its reports).
   enroll: false
-  # With kubernetes.watch=false: the computers that report their parts
-  # (laptops) are kept in this many ConfigMaps of the release namespace
-  # (<fullname>-computers-<n>), so they stay known while they are shut even
-  # when every replica restarts. One ConfigMap takes a few thousand
-  # computers. 0 keeps them in memory only.
-  computers:
-    shards: 4
+  # The computers that report their parts (laptops) are kept by the core, in
+  # its memory cells: the agent asks for them when it connects, so they stay
+  # known while they are shut even when every replica restarts.
   # namespace/serviceaccount entries, or namespace/* for every account.
   allowedServiceAccounts: []
   # A token sender may publish only for its own namespace: points that claim

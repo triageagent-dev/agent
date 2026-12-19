@@ -251,6 +251,10 @@ type Options struct {
 // dial/backoff state live on the *connWorker (per-connection); per-tenant
 // queues/counters live on the tenantMux (per-Pusher, spans reconnects).
 type Pusher struct {
+	// computersSink takes the computers the core holds for a receiver
+	// (SetComputersSink); nil asks for none.
+	computersSink atomic.Pointer[func(tenant string, computers []ComputerState, last bool)]
+
 	// remoteSeen maps a remote tenant to the time its data last arrived
 	// (remote_tenants.go).
 	remoteSeen sync.Map

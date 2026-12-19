@@ -68,6 +68,16 @@ const defaultAppKind workloadKind = "Service"
 // debounce and diffing as the cluster path. Call it before Start. It is an
 // error on a Pusher whose workloads come from informers.
 
+// SetComputersSink makes the Pusher ask the core, at every hello, for the
+// computers it holds for this receiver, and hands each frame of the answer to
+// fn: a tenant's computers and whether the frame is the last. Call it before
+// Start.
+func (p *Pusher) SetComputersSink(fn func(tenant string, computers []ComputerState, last bool)) {
+	if p != nil && fn != nil {
+		p.computersSink.Store(&fn)
+	}
+}
+
 func (p *Pusher) SetAppSource(src AppSource) error {
 	if p == nil {
 		return errors.New("push: SetAppSource on a nil Pusher")
