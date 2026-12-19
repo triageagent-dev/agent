@@ -169,6 +169,7 @@ func (k *computerKeeper) leads() bool {
 // computer's own account of what is wrong ("volume data has 2.6% free"), so
 // the core's issue says that, not only that a part is not ready.
 func (k *computerKeeper) Finding(f otlpreceiver.Finding) {
+	k.log.V(1).Info("computers: a finding arrived", "computer", f.Host, "reason", f.Reason, "leads", k.leads())
 	if k.leads() {
 		k.toCore(f)
 		return
@@ -194,8 +195,10 @@ func (k *computerKeeper) toCore(f otlpreceiver.Finding) {
 		kind = "Computer"
 	}
 	if !k.sendEvent(f.Namespace, push.HostEvent{Kind: kind, Name: name, Reason: f.Reason, Message: f.Message}) {
-		k.log.V(1).Info("computers: a finding did not reach the core", "computer", f.Host, "reason", f.Reason)
+		k.log.Info("computers: a finding was not taken for the core", "computer", f.Host, "namespace", f.Namespace, "reason", f.Reason)
+		return
 	}
+	k.log.Info("computers: a finding goes to the core", "computer", f.Host, "part", name, "reason", f.Reason)
 }
 
 // apply takes what another replica learned.
