@@ -81,6 +81,15 @@ func unqualifyFrame(f *Frame, tenant string) {
 		if f.AppDelta != nil {
 			f.AppDelta = &AppDeltaPayload{Op: f.AppDelta.Op, App: stripApp(f.AppDelta.App)}
 		}
+	case KindK8sEvent:
+		// A warning of a computer that reports through the receiver is filed
+		// in the computer's qualified namespace; the core gets the plain one.
+		if f.K8sEvent != nil && f.K8sEvent.Event != nil && remotens.Strip(tenant, f.K8sEvent.Event.Namespace) != f.K8sEvent.Event.Namespace {
+			ev := *f.K8sEvent.Event
+			ev.Namespace = remotens.Strip(tenant, ev.Namespace)
+			ev.InvolvedObject.Namespace = remotens.Strip(tenant, ev.InvolvedObject.Namespace)
+			f.K8sEvent = &K8sEventPayload{Event: &ev}
+		}
 	case KindLogMetrics:
 		if f.LogMetrics != nil {
 			for i := range f.LogMetrics.Services {
