@@ -29,11 +29,17 @@ const (
 
 	diskWearHigh        = 80.0
 	diskTemperatureHigh = 70.0
-	volumeFreeLow       = 10.0
-	volumeFreeForecast  = 5.0
-	batteryHealthLow    = 70.0
-	batteryHealthEnd    = 50.0
-	thermalHigh         = 90.0
+	// A volume under volumeFreeLow percent free is worth a word, and no more:
+	// 3% of a large disk is many gigabytes, and the computer works. It is
+	// serious under volumeFreeCritical bytes, where updates, swap and saving
+	// start to fail, or when its own trend takes it there within
+	// volumeFullSoon days.
+	volumeFreeLow      = 10.0
+	volumeFreeCritical = 5e9
+	volumeFullSoon     = 7.0
+	batteryHealthLow   = 70.0
+	batteryHealthEnd   = 50.0
+	thermalHigh        = 90.0
 
 	// forecast horizons in days: a date further away is not worth a report.
 	wearHorizon    = 365.0
@@ -148,16 +154,24 @@ func Analyze(now time.Time, s Snapshot, h *History, service ServiceName) []Findi
 			continue
 		}
 		c := volumeName(v)
-		if p < volumeFreeLow {
+		switch {
+		case *v.Free < volumeFreeCritical:
 			add(c, "Volume", "VolumeAlmostFull", "", step(volumeFreeLow-p, 2),
-				"volume %s has %.1f%% free (%.1f GB)", v.ID, p, *v.Free/1e9)
+				"volume %s has %.1f GB free (%.1f%%)", v.ID, *v.Free/1e9, p)
 			serious()
+		case p < volumeFreeLow:
+			add(c, "Volume", "VolumeLow", "", step(volumeFreeLow-p, 2),
+				"volume %s has %.1f%% free (%.1f GB)", v.ID, p, *v.Free/1e9)
 		}
-		if rate, ok := h.Trend(c+".freePct", now); ok && rate < 0 {
-			if days := (p - volumeFreeForecast) / -rate; days > 0 && days <= volumeHorizon {
+		if rate, ok := h.Trend(c+".freePct", now); ok && rate < 0 && *v.Free >= volumeFreeCritical {
+			perDay := -rate / 100 * *v.Size // bytes a day
+			if days := (*v.Free - volumeFreeCritical) / perDay; days > 0 && days <= volumeHorizon {
 				add(c, "Volume", "VolumeFillingUp", "", nearer(days, 7),
-					"volume %s has %.1f%% free and loses %.1f%% a week: under %.0f%% in about %s",
-					v.ID, p, -rate*7, volumeFreeForecast, span(days))
+					"volume %s has %.1f GB free and loses %.1f GB a week: under %.0f GB in about %s",
+					v.ID, *v.Free/1e9, perDay*7/1e9, volumeFreeCritical/1e9, span(days))
+				if days <= volumeFullSoon {
+					serious()
+				}
 			}
 		}
 	}

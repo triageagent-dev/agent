@@ -152,8 +152,10 @@ check and the number of findings. While a finding is serious it is not ready,
 so the computer is degraded in the core, which opens an issue and resolves it
 when the finding is gone. Serious are:
 
-- a disk the system reports as failing, and a volume with less than 10% free,
-  for as long as that is so;
+- a disk the system reports as failing, and a volume with less than 5 GB
+  free or one whose own trend takes it there within 7 days, for as long as
+  that is so (under 10% free alone is a warning: 3% of a large disk is many
+  gigabytes);
 - system crashes, fatal hardware errors, file system corruption, 3 or more
   disk errors and 3 or more crashes of one service in 7 days (a service that
   Windows ends while it shuts down or restarts is not a crash), until 24 hours

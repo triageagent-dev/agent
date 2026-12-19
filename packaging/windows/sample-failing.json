@@ -3,7 +3,7 @@
     {"id": "0", "model": "SIMULATED SSD", "media": "SSD", "bus": "NVMe", "health": "Warning",
      "wear": 91, "temperature": 74, "readErrors": 12, "writeErrors": 0, "powerOnHours": 21000}
   ],
-  "volumes": [{"id": "C:", "size": 512000000000, "free": 21000000000}],
+  "volumes": [{"id": "C:", "size": 512000000000, "free": 3000000000}],
   "batteries": [{"designCapacity": 57000, "fullCapacity": 33000, "cycleCount": 812}],
   "thermal": [{"zone": "SIMULATED", "celsius": 61}],
   "events": [

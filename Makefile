@@ -168,6 +168,38 @@ macos-kit: ## Build the macOS spot and zip it with its installer into dist/
 	  echo "dist/triage-spot-macos-$$arch.zip"; \
 	done
 
+# The kits a computer installs from: one OCI artifact per system and
+# architecture in the public package KITS, tagged <os>-<version>-<arch> and
+# <os>-latest-<arch>, each one layer holding the spot and its installer. The
+# install commands of the app fetch them with curl or PowerShell alone.
+KITS ?= ghcr.io/triageagent-dev/spot-kits
+KIT_TARGETS ?= lin/linux/amd64 lin/linux/arm64 win/windows/amd64 win/windows/arm64 mac/darwin/arm64 mac/darwin/amd64
+
+.PHONY: kits
+kits: ## Build every kit into bin/kits/<os>-<arch>.tar
+	@set -e; rm -rf bin/kits; for t in $(KIT_TARGETS); do \
+	  os=$${t%%/*}; rest=$${t#*/}; goos=$${rest%%/*}; arch=$${rest#*/}; \
+	  stage=bin/kits/$$os-$$arch; mkdir -p $$stage; \
+	  case $$os in \
+	    lin) out=triage-agent; cp packaging/linux/*.sh packaging/systemd/triage-agent.service $$stage/ ;; \
+	    win) out=triage-spot.exe; cp packaging/windows/*.ps1 packaging/windows/sample-failing.json $$stage/; cp docs/windows.md $$stage/README.md ;; \
+	    mac) out=triage-spot; cp packaging/macos/*.sh packaging/windows/sample-failing.json $$stage/; cp docs/macos.md $$stage/README.md ;; \
+	  esac; \
+	  CGO_ENABLED=0 GOOS=$$goos GOARCH=$$arch go build -ldflags "$(LDFLAGS)" -o $$stage/$$out ./cmd/triage-agent; \
+	  (cd $$stage && COPYFILE_DISABLE=1 tar -cf ../$$os-$$arch.tar .); \
+	  echo "bin/kits/$$os-$$arch.tar"; \
+	done
+
+.PHONY: publish-kits
+publish-kits: kits ## Publish every kit to KITS under its version tag and as latest
+	@set -e; case "$(VER)" in *-dirty) echo "commit first: a kit names its commit"; exit 1 ;; esac; \
+	for t in $(KIT_TARGETS); do \
+	  os=$${t%%/*}; arch=$${t##*/}; \
+	  crane append --oci-empty-base -f bin/kits/$$os-$$arch.tar -t "$(KITS):$$os-$(VER)-$$arch" >/dev/null 2>&1; \
+	  crane tag "$(KITS):$$os-$(VER)-$$arch" "$$os-latest-$$arch" >/dev/null 2>&1; \
+	  echo "$(KITS):$$os-$(VER)-$$arch $$(crane digest "$(KITS):$$os-latest-$$arch")"; \
+	done
+
 # Run against the configured Kubernetes cluster in ~/.kube/config
 .PHONY: runbg
 runbg: bin/triage-agent ## Run controller in background, logs to triage-agent.log

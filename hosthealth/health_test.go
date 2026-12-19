@@ -91,7 +91,7 @@ func TestSampleReadingGivesFindings(t *testing.T) {
 func TestHealthyComputerHasNoFindings(t *testing.T) {
 	s := Snapshot{
 		Disks:     []Disk{{ID: "0", Health: "Healthy", Wear: num(4), Temperature: num(40), ReadErrors: num(0)}},
-		Volumes:   []Volume{{ID: "C:", Size: num(1000), Free: num(500)}},
+		Volumes:   []Volume{{ID: "C:", Size: num(1000e9), Free: num(500e9)}},
 		Batteries: []Battery{{DesignCapacity: num(100), FullCapacity: num(95)}},
 		Thermal:   []Thermal{{Celsius: 55}},
 		Events: slices.Concat(events("disk", 153, 2), events("Microsoft-Windows-Kernel-Power", 41, 1),
@@ -108,13 +108,13 @@ func TestForecasts(t *testing.T) {
 		at := testNow.AddDate(0, 0, -i)
 		h.Record(at, Snapshot{
 			Disks:     []Disk{{ID: "0", Wear: num(60 + float64(13-i)*0.5)}},
-			Volumes:   []Volume{{ID: "C:", Size: num(100), Free: num(40 - float64(13-i))}},
+			Volumes:   []Volume{{ID: "C:", Size: num(100e9), Free: num((40 - float64(13-i)) * 1e9)}},
 			Batteries: []Battery{{DesignCapacity: num(100), FullCapacity: num(90 - float64(13-i)*0.5)}},
 		})
 	}
 	s := Snapshot{
 		Disks:     []Disk{{ID: "0", Model: "X", Health: "Healthy", Wear: num(66.5)}},
-		Volumes:   []Volume{{ID: "C:", Size: num(100), Free: num(27)}},
+		Volumes:   []Volume{{ID: "C:", Size: num(100e9), Free: num(27e9)}},
 		Batteries: []Battery{{DesignCapacity: num(100), FullCapacity: num(83.5)}},
 	}
 	got := Analyze(testNow, s, h, nil)
@@ -206,10 +206,10 @@ func TestEachCheckReportsTheComputersStatus(t *testing.T) {
 	}
 	now = testNow.Add(23*time.Hour + time.Minute) // the crashes were an hour before testNow
 	check(true, "checked 2026-03-21 11:01 UTC, findings: 1")
-	s.Volumes = []Volume{{ID: "C:", Size: num(100e9), Free: num(5e9)}}
+	s.Volumes = []Volume{{ID: "C:", Size: num(100e9), Free: num(4e9)}}
 	// The full volume says so itself; the check is not the part at fault.
-	check(true, "checked 2026-03-21 11:01 UTC, findings: 2, serious: 1 (volume C: has 5.0% free (5.0 GB))")
-	if got := m.components["volume-c"]; got.Ready || got.Note != "volume C: has 5.0% free (5.0 GB)" {
+	check(true, "checked 2026-03-21 11:01 UTC, findings: 2, serious: 1 (volume C: has 4.0 GB free (4.0%))")
+	if got := m.components["volume-c"]; got.Ready || got.Note != "volume C: has 4.0 GB free (4.0%)" {
 		t.Fatalf("volume = %v %q", got.Ready, got.Note)
 	}
 }
@@ -314,7 +314,7 @@ func TestMonitorReportsOnceADayAndOnANewLevel(t *testing.T) {
 	accept := false
 	o := Options{
 		Collect: func(context.Context) (Snapshot, error) {
-			return Snapshot{Volumes: []Volume{{ID: "C:", Size: num(100), Free: num(free)}}}, nil
+			return Snapshot{Volumes: []Volume{{ID: "C:", Size: num(100e9), Free: num(free * 1e9)}}}, nil
 		},
 		HistoryPath: filepath.Join(t.TempDir(), "health.json"),
 		Send: func(f Finding) bool {

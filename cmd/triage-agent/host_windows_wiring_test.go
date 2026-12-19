@@ -36,12 +36,12 @@ type fixedRole struct{}
 func (fixedRole) Collect(context.Context) ([]*metricspb.ResourceMetrics, error) { return nil, nil }
 
 func windowsLikePlatform() hostPlatform {
-	full := 8.0
+	full := 4e9
 	return hostPlatform{
 		services: func(context.Context) (hostunits.Bus, error) { return noUnits{}, nil },
 		use:      func(hostOptions, func() []string) sensorstream.RoleSource { return fixedRole{} },
 		health: &platformHealth{collect: func(context.Context) (hosthealth.Snapshot, error) {
-			size := 100.0
+			size := 100e9
 			return hosthealth.Snapshot{Volumes: []hosthealth.Volume{{ID: "C:", Size: &size, Free: &full}}}, nil
 		}},
 		noJournal: true, foldNames: true, namespaceFromCluster: true,
@@ -377,10 +377,10 @@ func TestCriticalTelemetryMakesOneComputer(t *testing.T) {
 			}
 			// The nearly full volume makes the computer not ready, and says so.
 			if c := a.Status.Conditions[0]; a.Status.ComponentsReady != "6/7" || string(c.Status) != "False" ||
-				!strings.HasPrefix(c.Message, "checked ") || !strings.Contains(c.Message, "serious: 1 (volume C: has 8.0% free") {
+				!strings.HasPrefix(c.Message, "checked ") || !strings.Contains(c.Message, "serious: 1 (volume C: has 4.0 GB free") {
 				t.Errorf("status = %s %+v", a.Status.ComponentsReady, c)
 			}
-			if e.InvolvedObject.Name != "desktop-ab12" || !strings.HasPrefix(e.Message, "volume-c: volume C: has 8.0% free") {
+			if e.InvolvedObject.Name != "desktop-ab12" || !strings.HasPrefix(e.Message, "volume-c: volume C: has 4.0 GB free") {
 				t.Errorf("warning on %s: %s", e.InvolvedObject.Name, e.Message)
 			}
 			return
