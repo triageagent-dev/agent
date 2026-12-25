@@ -127,6 +127,9 @@ type dynamicInformerManager struct {
 
 	mu         sync.Mutex
 	namespaces map[string]*dynamicNamespaceFactory
+	// pods are the pod informers of the same namespaces, each started by the
+	// first pod read (pod_reader.go) and stopped with the rest.
+	pods map[string]*namespacePods
 }
 
 // newDynamicInformerManager always returns a non-nil manager, even with a
@@ -277,6 +280,10 @@ func (m *dynamicInformerManager) ensure(ctx context.Context, namespace string) e
 func (m *dynamicInformerManager) stop(namespace string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if np, ok := m.pods[namespace]; ok {
+		close(np.stopCh)
+		delete(m.pods, namespace)
+	}
 	f, ok := m.namespaces[namespace]
 	if !ok {
 		return false

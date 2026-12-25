@@ -303,11 +303,12 @@ func (p *Pusher) objectExcluded(ctx context.Context, namespace, apiVersion, kind
 	return false
 }
 
-// readOwnerLink reads one object through the manager's client: a Pod typed,
-// which shares the Pod informer the USE collector's identity resolution
-// already reads, and every other kind as unstructured, addressed by the
-// apiVersion/kind the event or owner reference names — no allowlist of
-// kinds, the same generic walk usemetrics/identity.go does.
+// readOwnerLink reads one object through the manager's client: a Pod typed
+// through Reader, which shares the Pod informers the USE collector's identity
+// resolution already reads and covers a namespace that came into scope later,
+// and every other kind as unstructured, addressed by the apiVersion/kind the
+// event or owner reference names — no allowlist of kinds, the same generic
+// walk usemetrics/identity.go does.
 func (p *Pusher) readOwnerLink(ctx context.Context, namespace, apiVersion, kind, name string) (ownerLink, error) {
 	key := namespace + "/" + apiVersion + "/" + kind + "/" + name
 	now := p.now()
@@ -321,7 +322,7 @@ func (p *Pusher) readOwnerLink(ctx context.Context, namespace, apiVersion, kind,
 	nn := types.NamespacedName{Namespace: namespace, Name: name}
 	if kind == "Pod" && (apiVersion == "v1" || apiVersion == "") {
 		var pod corev1.Pod
-		if err := p.client.Get(ctx, nn, &pod); err != nil {
+		if err := p.Reader().Get(ctx, nn, &pod); err != nil {
 			return ownerLink{}, err
 		}
 		l.excluded = TriageExcluded(pod.Annotations)

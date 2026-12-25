@@ -20,6 +20,7 @@ import (
 	"github.com/triageagent-dev/agent/push"
 	"github.com/triageagent-dev/agent/redsource"
 	"github.com/triageagent-dev/agent/usemetrics"
+	"go.uber.org/zap/zapcore"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -33,7 +34,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"go.uber.org/zap/zapcore"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	// +kubebuilder:scaffold:imports
@@ -853,7 +853,13 @@ func main() {
 			// pressure and OOM kills are never aggregated (push/exclusion.go).
 			usePodExcluded = pusher.PodExcluded
 		}
-		var useIdentity usemetrics.IdentityResolver = &usemetrics.OwnerIdentityResolver{Client: mgr.GetClient(), ModeFor: useIdentityModeFor}
+		var useReader client.Reader = mgr.GetClient()
+		if pusher != nil {
+			// Also reads the pods of a namespace annotated after the start,
+			// which the manager's client cannot (push/pod_reader.go).
+			useReader = pusher.Reader()
+		}
+		var useIdentity usemetrics.IdentityResolver = &usemetrics.OwnerIdentityResolver{Client: useReader, ModeFor: useIdentityModeFor}
 		if noKube {
 			// No pod or owner reads: keep the sender's own service label.
 			useIdentity = usemetrics.NoIdentityResolver{}

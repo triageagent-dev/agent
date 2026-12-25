@@ -331,14 +331,15 @@ func (p *Pusher) dropDynamicScope(ns string) {
 			p.vapps.evictNamespaceAndRecompute(ns)
 		}
 	}
-	// Stop the namespace's runtime informer factory (workloads and any
-	// Warning-event informer share one lifecycle) — a no-op when none was
-	// ever started (cache-covered namespace, or already stopped by
-	// evictNamespaceAndRecompute above).
+	p.dynamicScope.remove(ns)
+	// Stop the namespace's runtime informers (workloads, Warning events and
+	// pods share one lifecycle) — a no-op when none was ever started
+	// (cache-covered namespace, or already stopped by
+	// evictNamespaceAndRecompute above). After the removal, so that a pod read
+	// arriving meanwhile cannot start one that nothing stops (podsFor).
 	if p.dynInformers != nil {
 		p.dynInformers.stop(ns)
 	}
-	p.dynamicScope.remove(ns)
 	p.log.Info("namespace left dynamic scope", "namespace", ns, "tenant", tenant)
 }
 
